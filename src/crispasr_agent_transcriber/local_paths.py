@@ -6,12 +6,14 @@ import ctypes
 import ntpath
 import os
 import re
-import stat
 from pathlib import Path
 
 from .errors import PathValidationError
 
 _WINDOWS = os.name == "nt"
+# Windows ABI values are kept here so the path policy can also be tested on other hosts.
+_REPARSE_POINT = 0x400
+_LOCAL_LINK_TAGS = {0xA000000C, 0xA0000003}  # Symlink and mount point.
 
 
 def _local_spelling(value: str) -> str:
@@ -55,10 +57,8 @@ def _windows_local_path(value: str, *, strict: bool) -> Path:
                 if strict:
                     raise
                 return Path(_extended(pending) if len(pending) >= 248 else pending)
-            if info.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
-                if info.st_reparse_tag not in {
-                    stat.IO_REPARSE_TAG_SYMLINK, stat.IO_REPARSE_TAG_MOUNT_POINT,
-                }:
+            if info.st_file_attributes & _REPARSE_POINT:
+                if info.st_reparse_tag not in _LOCAL_LINK_TAGS:
                     raise PathValidationError("Cannot establish locality of this reparse point.")
                 target = _local_spelling(os.readlink(_extended(current)))
                 pending = ntpath.join(ntpath.dirname(current), target, *parts[index + 1:])

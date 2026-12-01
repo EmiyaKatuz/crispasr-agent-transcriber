@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import os
-import stat
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -48,7 +47,7 @@ def test_mapped_network_drive_rejected_before_stat(monkeypatch):
             local_paths._windows_local_path(r"Z:\media\test.wav", strict=False)
 
 
-@pytest.mark.parametrize("tag", [stat.IO_REPARSE_TAG_SYMLINK, stat.IO_REPARSE_TAG_MOUNT_POINT])
+@pytest.mark.parametrize("tag", [0xA000000C, 0xA0000003])
 def test_network_reparse_target_is_not_followed(monkeypatch, tag):
     calls = []
 
