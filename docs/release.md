@@ -18,8 +18,8 @@
 Tag:
 
 ```powershell
-git tag v0.4.1
-git push origin v0.4.1
+git tag v0.4.2
+git push origin v0.4.2
 ```
 
 The Release workflow builds and uploads:
