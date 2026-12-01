@@ -3,9 +3,10 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from .client import CrispASRClient
+from .client import CrispASRClient, validate_server_url
 from .errors import ServerError
 from .language import run_cli_lid
+from .local_paths import resolve_local_path
 from .media import PreprocessMode, prepare_media
 from .profiles import (
     get_profile,
@@ -34,7 +35,7 @@ def _resolve_model_for_managed_server(
     allow_model_auto_download: bool,
 ) -> str:
     if model and model != "auto":
-        return model
+        return str(resolve_local_path(model))
     if allow_model_auto_download:
         return model or "auto"
     raise ServerError(
@@ -71,10 +72,11 @@ def _write_outputs(
     raw_response: object,
     metadata: dict,
 ) -> tuple[Path, Path]:
+    out_dir = resolve_local_path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     extension = OUTPUT_EXTENSIONS[response_format]
-    output_path = out_dir / f"{original_path.stem}.{extension}"
-    metadata_path = out_dir / f"{original_path.stem}.metadata.json"
+    output_path = resolve_local_path(out_dir / f"{original_path.stem}.{extension}")
+    metadata_path = resolve_local_path(out_dir / f"{original_path.stem}.metadata.json")
     output_path.write_text(text, encoding="utf-8")
     raw = raw_response if isinstance(raw_response, (dict, list)) else None
     metadata["raw_response"] = raw
@@ -135,6 +137,10 @@ def run_transcription(
 ) -> TranscriptionResult:
     server: ManagedCrispASRServer | None = None
     detection: LanguageDetectionResult | None = None
+
+    if server_url is not None:
+        server_url = validate_server_url(server_url, allow_remote=allow_remote_server)
+    out_dir = resolve_local_path(out_dir)
 
     with prepare_media(input_path, preprocess=preprocess) as prepared:
         # Language detection (standalone CLI, before server start)
@@ -198,7 +204,9 @@ def run_transcription(
                 active_server_url,
                 api_key=api_key,
                 allow_remote=allow_remote_server,
+                transport=server.transport() if server else None,
             ) as client:
+                active_server_url = client.base_url
                 health = client.health()
                 validate_backend_for_profile(
                     health.backend,

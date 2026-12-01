@@ -5,6 +5,7 @@ import subprocess
 from pathlib import Path
 
 from .errors import LanguageDetectionError, UncertainLanguageError
+from .local_paths import resolve_local_path
 from .schemas import DetectionWindow, LanguageDetectionResult
 
 
@@ -28,6 +29,8 @@ def run_cli_lid(
     timeout_seconds: float = 120.0,
 ) -> LanguageDetectionResult:
     """Run language detection via standalone CrispASR CLI."""
+    audio_path = resolve_local_path(audio_path)
+    lid_model = str(resolve_local_path(lid_model))
     backend = _resolve_lid_backend_name(lid_backend)
     command = [
         crispasr_bin,

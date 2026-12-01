@@ -80,10 +80,48 @@ export function extractZipSafely(archivePath, destination) {
   const entries = archive.getEntries();
   for (const entry of entries) {
     assertSafeArchiveEntry(entry.entryName);
+    const type = (entry.attr >>> 16) & 0o170000;
+    const expectedType = entry.isDirectory ? 0o040000 : 0o100000;
+    if (type !== 0 && type !== expectedType) {
+      throw new InstallerError(
+        "Plugin archives must contain only regular files and directories.",
+        "unsafe_archive",
+        { entry: entry.entryName },
+      );
+    }
+    // The plugin bundle invokes scripts through their interpreter (all files are 0644).
+    // Set our policy before adm-zip writes files, including children of directory entries.
+    entry.attr = ((expectedType | (entry.isDirectory ? 0o755 : 0o644)) << 16) >>> 0;
   }
   fs.mkdirSync(destination, { recursive: true });
   for (const entry of entries) {
-    archive.extractEntryTo(entry, destination, true, true);
+    archive.extractEntryTo(entry, destination, true, true, true);
+  }
+  normalizePluginPermissions(destination);
+}
+
+export function normalizePluginPermissions(target) {
+  const stat = fs.lstatSync(target);
+  if (!stat.isDirectory() && !stat.isFile()) {
+    throw new InstallerError(
+      "Plugin code must contain only regular files and directories.",
+      "unsafe_plugin_entry",
+      { path: target },
+    );
+  }
+  const mode = stat.isDirectory() ? 0o755 : 0o644;
+  fs.chmodSync(target, mode);
+  if (process.platform !== "win32" && (fs.lstatSync(target).mode & 0o7777) !== mode) {
+    throw new InstallerError(
+      "Could not establish safe plugin permissions.",
+      "unsafe_plugin_permissions",
+      { path: target },
+    );
+  }
+  if (stat.isDirectory()) {
+    for (const entry of fs.readdirSync(target)) {
+      normalizePluginPermissions(path.join(target, entry));
+    }
   }
 }
 

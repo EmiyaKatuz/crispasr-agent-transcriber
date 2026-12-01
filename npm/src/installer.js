@@ -20,7 +20,7 @@ import {
   installMarketplaceEntry,
   removeMarketplaceEntry,
 } from "./marketplace.js";
-import { extractZipSafely, fetchReleaseBundle } from "./release.js";
+import { extractZipSafely, fetchReleaseBundle, normalizePluginPermissions } from "./release.js";
 import { crispasrExecutableName, findCommand, runCommand } from "./system.js";
 
 const MARKER_FILE = ".crispasr-installer.json";
@@ -108,10 +108,14 @@ function removeManagedEntries(targetDir) {
 function copyPluginFiles(sourceDir, targetDir) {
   fs.mkdirSync(targetDir, { recursive: true });
   for (const entry of fs.readdirSync(sourceDir)) {
-    fs.cpSync(path.join(sourceDir, entry), path.join(targetDir, entry), {
+    const destination = path.join(targetDir, entry);
+    // Replace old managed entries rather than merging into previously writable directories.
+    fs.rmSync(destination, { recursive: true, force: true });
+    fs.cpSync(path.join(sourceDir, entry), destination, {
       recursive: true,
       force: true,
     });
+    normalizePluginPermissions(destination);
   }
 }
 
@@ -125,8 +129,9 @@ function writeMarker(targetDir, version, installed = true) {
   fs.writeFileSync(
     path.join(targetDir, MARKER_FILE),
     `${JSON.stringify(marker, null, 2)}\n`,
-    "utf8",
+    { encoding: "utf8", mode: 0o644 },
   );
+  fs.chmodSync(path.join(targetDir, MARKER_FILE), 0o644);
 }
 
 function locatePluginSource(extractDir, version) {
@@ -144,6 +149,15 @@ function locatePluginSource(extractDir, version) {
       "release_version_mismatch",
       { expected: version, actual: manifest.version },
     );
+  }
+  for (const entry of fs.readdirSync(sourceDir)) {
+    if (!MANAGED_ENTRIES.includes(entry) || entry === ".venv") {
+      throw new InstallerError(
+        "The plugin archive contains an unexpected top-level entry.",
+        "invalid_release_bundle",
+        { entry },
+      );
+    }
   }
   return sourceDir;
 }
@@ -401,6 +415,20 @@ export async function installPlugin(options = {}) {
     const sourceDir = locatePluginSource(extractDir, version);
 
     progress(`${update ? "Updating" : "Installing"} plugin files...`);
+    fs.mkdirSync(targetDir, { recursive: true, mode: 0o755 });
+    const targetStat = fs.lstatSync(targetDir);
+    if (!targetStat.isDirectory()) {
+      throw new InstallerError("The plugin target must be a directory.", "unsafe_target");
+    }
+    // Keep private roots private: remove shared write access without exposing user data.
+    const targetMode = (targetStat.mode & 0o755) | 0o700;
+    fs.chmodSync(targetDir, targetMode);
+    if (process.platform !== "win32" &&
+        (fs.lstatSync(targetDir).mode & 0o7777) !== targetMode) {
+      throw new InstallerError("Could not secure the plugin directory.", "unsafe_target", {
+        target: targetDir,
+      });
+    }
     if (readMarker(targetDir)) {
       removeManagedEntries(targetDir);
     }

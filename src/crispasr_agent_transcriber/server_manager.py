@@ -7,9 +7,12 @@ from pathlib import Path
 
 import httpx
 
+from .client import server_trusts_environment, validate_server_url
 from .crispasr_manager import BIN_DIR as DEFAULT_BIN_DIR
 from .crispasr_manager import ensure_binary, find_binary
 from .errors import ServerError
+from .local_paths import resolve_local_path
+from .managed_transport import ManagedTransport
 from .profiles import TranscriptionProfile
 
 
@@ -27,7 +30,8 @@ class ManagedCrispASRServer:
 
     @property
     def base_url(self) -> str:
-        return f"http://{self.host}:{self.port}"
+        host = f"[{self.host}]" if ":" in self.host and not self.host.startswith("[") else self.host
+        return f"http://{host}:{self.port}"
 
     @classmethod
     def with_auto_install(
@@ -61,7 +65,8 @@ class ManagedCrispASRServer:
         return [
             *self.profile.server_command(
                 crispasr_bin=self.crispasr_bin,
-                model=self.model,
+                model=str(resolve_local_path(self.model)) if self.model and self.model != "auto"
+                else self.model,
                 host=self.host,
                 port=self.port,
             ),
@@ -85,10 +90,20 @@ class ManagedCrispASRServer:
                 "CrispASR binary was not found; install CrispASR or pass --crispasr-bin.",
                 command=command,
             ) from exc
-        self._wait_for_health()
+        try:
+            self._wait_for_health()
+        except BaseException:
+            self.stop(force=True)
+            raise
         return self.base_url
 
+    def transport(self) -> ManagedTransport:
+        if self.process is None:
+            raise ServerError("Managed CrispASR process has not been started.")
+        return ManagedTransport(self.process)
+
     def _wait_for_health(self) -> None:
+        base_url = validate_server_url(self.base_url, allow_remote=True)
         deadline = time.monotonic() + self.startup_timeout_seconds
         last_error = ""
         while time.monotonic() < deadline:
@@ -101,8 +116,14 @@ class ManagedCrispASRServer:
                     stderr=stderr[-2000:],
                 )
             try:
-                response = httpx.get(f"{self.base_url}/health", timeout=2.0)
+                with httpx.Client(
+                    transport=self.transport(), timeout=2.0,
+                    trust_env=server_trusts_environment(base_url),
+                ) as client:
+                    response = client.get(f"{base_url}/health")
                 if response.status_code == 200:
+                    if self.process.poll() is not None:
+                        raise ServerError("Managed CrispASR process exited during readiness.")
                     return
                 last_error = response.text[:500]
             except httpx.HTTPError as exc:
@@ -114,8 +135,8 @@ class ManagedCrispASRServer:
             last_error=last_error,
         )
 
-    def stop(self) -> None:
-        if self.keep_server or self.process is None:
+    def stop(self, *, force: bool = False) -> None:
+        if (self.keep_server and not force) or self.process is None:
             return
         if self.process.poll() is None:
             self.process.terminate()

@@ -13,12 +13,13 @@
 - Plugin validation and Skill validation pass.
 - `scripts/build_plugin_bundle.py` creates the Codex plugin ZIP.
 - The release ZIP is listed in `SHA256SUMS`.
+- Release notes are present at `docs/releases/<tag>.md`.
 
 Tag:
 
 ```powershell
-git tag v0.4.0
-git push origin v0.4.0
+git tag v0.4.1
+git push origin v0.4.1
 ```
 
 The Release workflow builds and uploads:

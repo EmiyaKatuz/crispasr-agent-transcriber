@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from .errors import MediaError
+from .local_paths import resolve_local_path
 from .media import probe_media, validate_local_file
 from .schemas import MediaInfo, ResponseFormat, TranscriptionResult
 from .workflow import run_transcription
@@ -171,6 +172,8 @@ def capture_keyframes(
     plan: list[dict[str, Any]],
     ffmpeg_bin: str = "ffmpeg",
 ) -> list[dict[str, Any]]:
+    video_path = resolve_local_path(video_path)
+    output_dir = resolve_local_path(output_dir)
     if shutil.which(ffmpeg_bin) is None and not Path(ffmpeg_bin).is_file():
         raise MediaError("ffmpeg is required to capture video keyframes.", ffmpeg=ffmpeg_bin)
 
@@ -179,7 +182,9 @@ def capture_keyframes(
     frames: list[dict[str, Any]] = []
     for item in plan:
         timestamp = float(item["timestamp_seconds"])
-        image_path = output_dir / f"{safe_stem}.frame_{item['index']:04d}_{timestamp:09.3f}.jpg"
+        image_path = resolve_local_path(
+            output_dir / f"{safe_stem}.frame_{item['index']:04d}_{timestamp:09.3f}.jpg"
+        )
         command = [
             ffmpeg_bin,
             "-hide_banner",
@@ -220,6 +225,7 @@ def _truncate_text(text: str, max_chars: int) -> tuple[str, bool]:
 
 
 def _write_json(path: Path, payload: dict[str, Any]) -> None:
+    path = resolve_local_path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
 
@@ -264,6 +270,7 @@ def run_video_understanding(
     response_format: ResponseFormat = "verbose_json",
     **transcription_options: Any,
 ) -> VideoUnderstandingResult:
+    out_dir = resolve_local_path(out_dir)
     video_path = validate_local_file(input_path)
     media_info = probe_media(video_path)
     if media_info.kind != "video":

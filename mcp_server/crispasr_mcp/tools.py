@@ -1,10 +1,9 @@
 ﻿from __future__ import annotations
 
-from pathlib import Path
-
 from crispasr_agent_transcriber.client import CrispASRClient
 from crispasr_agent_transcriber.errors import TranscriberError
 from crispasr_agent_transcriber.language import run_cli_lid
+from crispasr_agent_transcriber.local_paths import resolve_local_path
 from crispasr_agent_transcriber.media import (
     AUDIO_EXTENSIONS,
     VIDEO_EXTENSIONS,
@@ -27,7 +26,7 @@ def _error_payload(exc: Exception) -> dict:
 
 
 def _installed_default(path: str | None) -> str | None:
-    if path and Path(path).is_file():
+    if path and resolve_local_path(path).is_file():
         return path
     return None
 
@@ -307,7 +306,7 @@ def transcribe_folder(
     and --keep-server are both set.
     """
     try:
-        folder = Path(folder_path).expanduser().resolve()
+        folder = resolve_local_path(folder_path)
         if not folder.is_dir():
             return {
                 "ok": False,
@@ -320,6 +319,7 @@ def transcribe_folder(
         supported = AUDIO_EXTENSIONS | VIDEO_EXTENSIONS
         results = []
         for path in sorted(folder.iterdir()):
+            path = resolve_local_path(path)
             if not path.is_file() or path.suffix.lower() not in supported:
                 continue
             results.append(

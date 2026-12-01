@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Literal
 
 from .errors import MediaError, PathValidationError
+from .local_paths import resolve_local_path
 from .schemas import MediaInfo
 
 PreprocessMode = Literal["auto", "always", "never"]
@@ -57,14 +58,7 @@ class PreparedMedia:
 
 
 def validate_local_file(path: str | Path) -> Path:
-    raw = str(path)
-    lowered = raw.lower()
-    if "\x00" in raw:
-        raise PathValidationError("Media path contains an invalid NUL byte.")
-    if "://" in raw or lowered.startswith(("http:", "https:", "ftp:", "s3:", "gs:", "file:")):
-        raise PathValidationError("Only local filesystem paths are accepted.", path=raw)
-
-    resolved = Path(path).expanduser().resolve(strict=True)
+    resolved = resolve_local_path(path, strict=True)
     if not resolved.is_file():
         raise PathValidationError("Media path must point to an existing file.", path=str(resolved))
     return resolved

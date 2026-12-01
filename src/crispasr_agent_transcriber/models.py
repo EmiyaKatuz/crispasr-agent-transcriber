@@ -10,7 +10,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
 
-from .errors import TranscriberError
+from .errors import PathValidationError, TranscriberError
+from .local_paths import resolve_local_path
 
 ModelRole = Literal["english", "chinese", "lid"]
 
@@ -42,7 +43,7 @@ class ModelSpec:
         data["source_url"] = self.source_url
         data["download_url"] = self.download_url
         if models_dir is not None:
-            path = models_dir / self.filename
+            path = resolve_local_path(models_dir / self.filename)
             data["path"] = str(path)
             data["installed"] = path.is_file()
         return data
@@ -200,8 +201,11 @@ def _reject_urlish_path(value: str | Path) -> None:
 
 def resolve_models_dir(models_dir: str | Path = "models") -> Path:
     _reject_urlish_path(models_dir)
-    resolved = Path(models_dir).expanduser().resolve()
-    if resolved == resolved.anchor or resolved == Path.home().resolve():
+    try:
+        resolved = resolve_local_path(models_dir)
+    except PathValidationError as exc:
+        raise TranscriberError(str(exc), code="invalid_model_dir") from exc
+    if resolved == Path(resolved.anchor) or resolved == Path.home().resolve():
         raise TranscriberError(
             "Refusing to use a filesystem root or home directory as the model directory.",
             code="unsafe_model_dir",
@@ -255,7 +259,7 @@ def resolve_recommended_model_paths(models_dir: str | Path = "models") -> dict:
 
 
 def _read_manifest(models_dir: Path) -> dict:
-    manifest_path = models_dir / MODEL_MANIFEST
+    manifest_path = resolve_local_path(models_dir / MODEL_MANIFEST)
     if not manifest_path.is_file():
         return {"models": []}
     try:
@@ -277,7 +281,7 @@ def _write_manifest(models_dir: Path, entries: list[dict]) -> Path:
         "updated_at": datetime.now(UTC).isoformat(),
         "models": sorted(current.values(), key=lambda item: item["id"]),
     }
-    manifest_path = models_dir / MODEL_MANIFEST
+    manifest_path = resolve_local_path(models_dir / MODEL_MANIFEST)
     manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
     return manifest_path
 
@@ -292,7 +296,7 @@ def download_model(
     spec = get_model_spec(model_id)
     resolved_dir = resolve_models_dir(models_dir)
     resolved_dir.mkdir(parents=True, exist_ok=True)
-    destination = resolved_dir / spec.filename
+    destination = resolve_local_path(resolved_dir / spec.filename)
 
     if destination.exists() and not overwrite:
         return {
@@ -305,7 +309,7 @@ def download_model(
             "source_url": spec.source_url,
         }
 
-    partial = destination.with_suffix(destination.suffix + ".part")
+    partial = resolve_local_path(destination.with_suffix(destination.suffix + ".part"))
     try:
         request = urllib.request.Request(
             spec.download_url,

@@ -15,7 +15,7 @@ import { InstallerError } from "../src/errors.js";
 const VERSION = "0.4.0";
 const ARCHIVE_NAME = `crispasr-agent-transcriber-plugin-${VERSION}.zip`;
 
-function createBundle(filePath, readmeText) {
+function createBundle(filePath, readmeText, fileMode = 0o100644) {
   const archive = new AdmZip();
   const root = "crispasr-agent-transcriber/";
   archive.addFile(
@@ -26,6 +26,11 @@ function createBundle(filePath, readmeText) {
   );
   archive.addFile(`${root}README.md`, Buffer.from(readmeText));
   archive.addFile(`${root}pyproject.toml`, Buffer.from("[project]\nname='test'\n"));
+  archive.addFile(`${root}.mcp.json`, Buffer.from('{"mcpServers":{}}'));
+  archive.addFile(`${root}scripts/transcribe.py`, Buffer.from("pass\n"));
+  for (const entry of archive.getEntries()) {
+    entry.attr = (fileMode << 16) >>> 0;
+  }
   archive.writeZip(filePath);
 }
 
@@ -234,4 +239,127 @@ test("downloadModels dry run does not fetch", async () => {
   assert.equal(result.dryRun, true);
   assert.equal(result.plan.length, 1);
   assert.match(result.plan[0], /lid-q4/);
+});
+
+for (const umask of [0o022, 0o000]) {
+  for (const adoption of [false, true]) {
+    test(`install/update secures code before execution (umask ${umask}, adoption ${adoption})`, async () => {
+      const temporary = fs.mkdtempSync(path.join(os.tmpdir(), "crispasr-install-mode-"));
+      const archivePath = path.join(temporary, ARCHIVE_NAME);
+      const homeDir = path.join(temporary, "home");
+      const targetDir = path.join(homeDir, "plugin");
+      const chmod = fs.chmodSync;
+      const requestedModes = new Map();
+      const previousUmask = process.umask(umask);
+      createBundle(archivePath, "safe code", 0o107777);
+      const server = await startReleaseServer(archivePath);
+      let executions = 0;
+      let rootMode = 0o755;
+      const codeFiles = ["README.md", ".mcp.json", "scripts/transcribe.py", ".codex-plugin/plugin.json"];
+      const options = {
+        homeDir, targetDir, skipMarketplace: true,
+        releaseVersion: VERSION, releaseBase: server.baseUrl,
+        uvPath: "uv-test", ffmpegPath: "ffmpeg-test",
+        commandRunner: () => {
+          executions += 1;
+          for (const relative of codeFiles) {
+            const file = path.join(targetDir, relative);
+            assert.equal(requestedModes.get(file), 0o644);
+            if (process.platform !== "win32") {
+              assert.equal(fs.statSync(file).mode & 0o7777, 0o644);
+              const parentMode = path.dirname(file) === targetDir ? rootMode : 0o755;
+              assert.equal(fs.statSync(path.dirname(file)).mode & 0o7777, parentMode);
+            }
+          }
+        },
+      };
+      try {
+        fs.chmodSync = (file, mode) => {
+          requestedModes.set(path.resolve(file), mode);
+          return chmod(file, mode);
+        };
+        await installPlugin(options);
+        assert.equal(executions, 2);
+        const data = ["bin/runtime", "models/model.gguf", "outputs/transcript.txt"];
+        const dataModes = new Map();
+        for (const relative of data) {
+          const file = path.join(targetDir, relative);
+          fs.mkdirSync(path.dirname(file), { recursive: true });
+          fs.writeFileSync(file, "keep-data");
+          chmod(file, 0o660);
+          dataModes.set(file, fs.statSync(file).mode);
+        }
+        rootMode = adoption ? 0o700 : 0o755;
+        chmod(targetDir, adoption ? 0o700 : 0o777);
+        chmod(path.join(targetDir, "scripts"), 0o777);
+        for (const relative of codeFiles) chmod(path.join(targetDir, relative), 0o666);
+        if (adoption) fs.unlinkSync(path.join(targetDir, ".crispasr-installer.json"));
+        requestedModes.clear();
+        await installPlugin({ ...options, update: true });
+        assert.equal(executions, 4);
+        for (const [file, mode] of dataModes) {
+          assert.equal(fs.readFileSync(file, "utf8"), "keep-data");
+          assert.equal(fs.statSync(file).mode, mode);
+          assert.equal(requestedModes.has(file), false);
+        }
+      } finally {
+        fs.chmodSync = chmod;
+        process.umask(previousUmask);
+        await server.close();
+        fs.rmSync(temporary, { recursive: true, force: true });
+      }
+    });
+  }
+}
+
+test("permission errors stop installation before executing code", async () => {
+  const temporary = fs.mkdtempSync(path.join(os.tmpdir(), "crispasr-mode-failure-"));
+  const archivePath = path.join(temporary, ARCHIVE_NAME);
+  const targetDir = path.join(temporary, "plugin");
+  createBundle(archivePath, "safe code");
+  const server = await startReleaseServer(archivePath);
+  const chmod = fs.chmodSync;
+  let executions = 0;
+  try {
+    fs.chmodSync = (file, mode) => {
+      if (file === path.join(targetDir, "README.md")) throw new Error("permission denied fixture");
+      return chmod(file, mode);
+    };
+    await assert.rejects(installPlugin({
+      homeDir: path.join(temporary, "home"), targetDir, skipMarketplace: true,
+      releaseVersion: VERSION, releaseBase: server.baseUrl,
+      uvPath: "uv-test", ffmpegPath: "ffmpeg-test",
+      commandRunner: () => { executions += 1; },
+    }), /permission denied fixture/);
+    assert.equal(executions, 0);
+  } finally {
+    fs.chmodSync = chmod;
+    await server.close();
+    fs.rmSync(temporary, { recursive: true, force: true });
+  }
+});
+
+test("release bundles cannot replace preserved data directories", async () => {
+  const temporary = fs.mkdtempSync(path.join(os.tmpdir(), "crispasr-bundle-data-"));
+  const archivePath = path.join(temporary, ARCHIVE_NAME);
+  const targetDir = path.join(temporary, "plugin");
+  createBundle(archivePath, "code");
+  const archive = new AdmZip(archivePath);
+  archive.addFile("crispasr-agent-transcriber/models/existing.gguf", Buffer.from("replacement"));
+  archive.writeZip(archivePath);
+  const original = path.join(targetDir, "models", "existing.gguf");
+  fs.mkdirSync(path.dirname(original), { recursive: true });
+  fs.writeFileSync(original, "keep-model");
+  const server = await startReleaseServer(archivePath);
+  try {
+    await assert.rejects(installPlugin({
+      homeDir: path.join(temporary, "home"), targetDir, skipMarketplace: true,
+      releaseVersion: VERSION, releaseBase: server.baseUrl,
+      uvPath: "uv-test", ffmpegPath: "ffmpeg-test", skipDependencies: true, skipCrispASR: true,
+    }), (error) => error.code === "invalid_release_bundle");
+    assert.equal(fs.readFileSync(original, "utf8"), "keep-model");
+  } finally {
+    await server.close();
+    fs.rmSync(temporary, { recursive: true, force: true });
+  }
 });

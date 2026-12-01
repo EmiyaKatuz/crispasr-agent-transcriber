@@ -4,6 +4,8 @@ import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 
+import { PACKAGE_VERSION } from "../src/constants.js";
+
 const testDir = path.dirname(fileURLToPath(import.meta.url));
 const cliPath = path.join(testDir, "..", "bin", "crispasr-agent-transcriber.js");
 
@@ -20,7 +22,7 @@ test("help and version are available through the bin entry point", () => {
     shell: false,
   });
   assert.equal(version.status, 0);
-  assert.equal(version.stdout.trim(), "0.4.0");
+  assert.equal(version.stdout.trim(), PACKAGE_VERSION);
 });
 
 test("models dry run emits one JSON object", () => {

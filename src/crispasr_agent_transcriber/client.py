@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import json
+from ipaddress import IPv6Address, ip_address
 from pathlib import Path
+from ssl import SSLContext
 from urllib.parse import urlparse
 
 import httpx
@@ -13,17 +15,41 @@ LOCAL_HOSTS = {"127.0.0.1", "localhost", "::1"}
 
 
 def validate_server_url(base_url: str, *, allow_remote: bool = False) -> str:
-    parsed = urlparse(base_url)
-    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
-        raise ServerError("CrispASR server URL must be an absolute http(s) URL.", url=base_url)
-    host = parsed.hostname
+    # Inspect raw userinfo as well: HTTPX normalizes an empty userinfo away.
+    # Parser exceptions can contain the input, so do not expose their text or chain.
+    try:
+        parsed = urlparse(base_url)
+        url = httpx.URL(base_url)
+    except (ValueError, httpx.InvalidURL):
+        raise ServerError("CrispASR server URL must be a valid absolute http(s) URL.") from None
+    if parsed.username is not None or parsed.password is not None or url.userinfo:
+        raise ServerError(
+            "CrispASR server URLs must not contain username/password credentials; "
+            "use the separate API key option."
+        )
+    if url.scheme not in {"http", "https"} or not url.host:
+        raise ServerError("CrispASR server URL must be an absolute http(s) URL.")
+    host = url.host
     if not allow_remote and host not in LOCAL_HOSTS:
         raise ServerError(
             "Remote CrispASR server URLs are blocked by default.",
-            url=base_url,
             hint="Use --allow-remote-server only when you trust that server.",
         )
-    return base_url.rstrip("/")
+    return str(url).rstrip("/")
+
+
+def server_trusts_environment(base_url: str) -> bool:
+    """Keep loopback transport direct, including with explicit remote opt-in."""
+    host = httpx.URL(base_url).host
+    if host.rstrip(".").lower() == "localhost":
+        return False
+    try:
+        address = ip_address(host)
+    except ValueError:
+        return True
+    if isinstance(address, IPv6Address) and address.ipv4_mapped:
+        address = address.ipv4_mapped
+    return not address.is_loopback
 
 
 class CrispASRClient:
@@ -35,6 +61,7 @@ class CrispASRClient:
         allow_remote: bool = False,
         timeout_seconds: float = 600.0,
         transport: httpx.BaseTransport | None = None,
+        ssl_context: SSLContext | None = None,
     ) -> None:
         self.base_url = validate_server_url(base_url, allow_remote=allow_remote)
         self.api_key = api_key
@@ -42,6 +69,8 @@ class CrispASRClient:
             base_url=self.base_url,
             timeout=timeout_seconds,
             transport=transport,
+            trust_env=server_trusts_environment(self.base_url),
+            verify=ssl_context if ssl_context is not None else True,
         )
 
     def close(self) -> None:

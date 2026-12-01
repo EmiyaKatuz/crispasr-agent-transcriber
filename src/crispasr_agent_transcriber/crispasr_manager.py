@@ -176,8 +176,8 @@ def find_binary(*, bin_dir: Path | None = None) -> Path | None:
 def _install_from_release(release: CrispASRRelease, dest: Path) -> Path:
     dest.mkdir(parents=True, exist_ok=True)
     ext = ".zip" if release.asset_name.endswith(".zip") else ".tar.gz"
-    tmp = Path(tempfile.gettempdir()) / f"crispasr-download{ext}"
-    try:
+    with tempfile.TemporaryDirectory(prefix="crispasr-download-") as staging_dir:
+        tmp = Path(staging_dir) / f"archive{ext}"
         variant_label = "CPU"
         if "cuda" in release.asset_name:
             variant_label = "CUDA"
@@ -198,9 +198,6 @@ def _install_from_release(release: CrispASRRelease, dest: Path) -> Path:
             for candidate in dest.rglob(EXE_NAME):
                 shutil.move(str(candidate), str(exe))
                 break
-    finally:
-        if tmp.exists():
-            tmp.unlink()
 
     if not (dest / EXE_NAME).is_file():
         raise TranscriberError(
