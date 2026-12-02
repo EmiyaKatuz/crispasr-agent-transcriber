@@ -13,7 +13,7 @@ be completed in this order:
 5. **Agent configurations** connect Codex, Claude Desktop, Cursor, VS Code, or
    another MCP client to the same local MCP server.
 
-The examples below use `0.4.2` as the next release version. Replace it with the
+The examples below use `0.4.3` as the next release version. Replace it with the
 version you are actually publishing. Keep the version identical in
 `pyproject.toml`, `.codex-plugin/plugin.json`, the Git tag, PyPI, and
 `server.json`.
@@ -53,8 +53,8 @@ the release checksum and downloaded bytes match that independent digest.
    `SHA256SUMS`:
 
    ```powershell
-   git tag v0.4.2
-   git push origin v0.4.2
+   git tag v0.4.3
+   git push origin v0.4.3
    ```
 
 5. After the GitHub Release succeeds, open **Actions > Publish npm installer >
@@ -82,7 +82,7 @@ generated transcripts.
    matching GitHub Release:
 
    ```powershell
-   $version = "0.4.2"
+   $version = "0.4.3"
    $marketplace = Join-Path $HOME "src\crispasr-agent-marketplace"
    $archive = Join-Path $env:TEMP "crispasr-plugin-$version.zip"
 
@@ -160,7 +160,7 @@ the MCP Registry entry. The package name is `crispasr-agent-transcriber`.
    `.codex-plugin/plugin.json`. Refresh the lock file and run all checks:
 
    ```powershell
-   $version = "0.4.2"
+   $version = "0.4.3"
    uv lock
    uv sync --extra dev --extra mcp
    uv run pytest
@@ -282,13 +282,13 @@ models.
        "url": "https://github.com/EmiyaKatuz/crispasr-agent-transcriber",
        "source": "github"
      },
-     "version": "0.4.2",
+     "version": "0.4.3",
      "packages": [
        {
          "registryType": "pypi",
          "registryBaseUrl": "https://pypi.org",
          "identifier": "crispasr-agent-transcriber",
-         "version": "0.4.2",
+         "version": "0.4.3",
          "runtimeHint": "uvx",
          "transport": {
            "type": "stdio"
@@ -329,7 +329,7 @@ Until the PyPI package is published, use the tagged GitHub command shown in
 use this common launch command in MCP clients:
 
 ```powershell
-uvx --from "crispasr-agent-transcriber[mcp]==0.4.2" crispasr-agent-mcp
+uvx --from "crispasr-agent-transcriber[mcp]==0.4.3" crispasr-agent-mcp
 ```
 
 First run `(Get-Command uvx).Source` in PowerShell. If a desktop client cannot
@@ -339,7 +339,7 @@ find `uvx`, use the returned absolute path as the configuration's `command`.
 
 ```powershell
 codex mcp add crispasr-agent-transcriber -- `
-  uvx --from "crispasr-agent-transcriber[mcp]==0.4.2" crispasr-agent-mcp
+  uvx --from "crispasr-agent-transcriber[mcp]==0.4.3" crispasr-agent-mcp
 ```
 
 Start a new Codex session and ask it to list the CrispASR tools.
@@ -357,7 +357,7 @@ globally. Merge this server into the existing `mcpServers` object:
       "command": "uvx",
       "args": [
         "--from",
-        "crispasr-agent-transcriber[mcp]==0.4.2",
+        "crispasr-agent-transcriber[mcp]==0.4.3",
         "crispasr-agent-mcp"
       ]
     }
@@ -381,7 +381,7 @@ Configuration** for a user-wide setup. VS Code uses `servers` instead of
       "command": "uvx",
       "args": [
         "--from",
-        "crispasr-agent-transcriber[mcp]==0.4.2",
+        "crispasr-agent-transcriber[mcp]==0.4.3",
         "crispasr-agent-mcp"
       ]
     }

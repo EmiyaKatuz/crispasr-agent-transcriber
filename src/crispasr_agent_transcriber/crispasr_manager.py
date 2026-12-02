@@ -141,6 +141,53 @@ def _build_asset_candidates() -> list[str]:
     return []
 
 
+PACKAGED_RUNTIME_VERSION = "v0.8.55"
+PACKAGED_RUNTIME_DIGESTS = {
+    "crispasr-linux-x86_64-avx512.tar.gz": (
+        "623f473069f40969bd27b07d96e1194c870cdd62bfd7e34ce5bcfb9f8140d085"
+    ),
+    "crispasr-linux-x86_64-cuda.tar.gz": (
+        "e731f76acf13303a18c4dd9939b1c63f97700621fcc1c0741d03f971938b02e1"
+    ),
+    "crispasr-linux-x86_64-cuda13.tar.gz": (
+        "22f7d3107dccb36d08f9950ae37801e78d3845dd9ec8493accfcc727ec685092"
+    ),
+    "crispasr-linux-x86_64-vulkan.tar.gz": (
+        "383e09a387601016daf75024ccb9f891c55e4bb5c5c2c24d2549c0cb08726976"
+    ),
+    "crispasr-linux-x86_64.tar.gz": (
+        "93fae68ebd8d22e705447ce01d4953003628ec6b42fddf446ea6892a9c6899ed"
+    ),
+    "crispasr-macos.tar.gz": (
+        "b828cf1065ab1c4196b595ac04b5cf2f5bffe3edebaf629f0637d433407a1b18"
+    ),
+    "crispasr-windows-x86_64-cpu-legacy.zip": (
+        "38da2792bb8afd36b7b0eea568bd33f36c42ee3d2736ff0334e06c36316d4527"
+    ),
+    "crispasr-windows-x86_64-cpu.zip": (
+        "f3b9643b7874e66cd366cda81d37d101677f18ab6e3a3255ff65dae19a439740"
+    ),
+    "crispasr-windows-x86_64-cuda.zip": (
+        "1ffe6eea9b1705f4585bd47fda83996a416e6918baac6f91bb2cd20350eb77a2"
+    ),
+    "crispasr-windows-x86_64-vulkan.zip": (
+        "17c49ce37de0eedb8aa5077564fd29ec5f789c440057c3126cbe09bf7dd88c33"
+    ),
+}
+
+
+def install_packaged_runtime(bin_dir: Path) -> Path:
+    for name in _build_asset_candidates():
+        if name in PACKAGED_RUNTIME_DIGESTS:
+            tag = PACKAGED_RUNTIME_VERSION
+            release = CrispASRRelease(tag, _release_download_url(tag, name), name,
+                                      PACKAGED_RUNTIME_DIGESTS[name])
+            return _install_from_release(release, bin_dir)
+    raise TranscriberError(
+        "No pinned runtime for this platform.", code="crispasr_no_platform_binary",
+    )
+
+
 def _fetch_json(url: str) -> dict:
     try:
         with urllib.request.urlopen(url, timeout=15) as response:

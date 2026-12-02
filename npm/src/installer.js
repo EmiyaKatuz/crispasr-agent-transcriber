@@ -521,9 +521,8 @@ export async function installPlugin(options = {}) {
         [
           "run",
           "python",
-          "scripts/transcribe.py",
-          update ? "--update-crispasr" : "--install-crispasr",
-          "--crispasr-bin-dir",
+          "-c",
+          "from pathlib import Path; import sys; from crispasr_agent_transcriber.crispasr_manager import install_packaged_runtime; install_packaged_runtime(Path(sys.argv[1]))",
           path.join(targetDir, "bin"),
         ],
         { cwd: targetDir, capture: Boolean(options.captureCommands) },
