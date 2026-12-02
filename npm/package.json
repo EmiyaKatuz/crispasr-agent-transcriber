@@ -13,7 +13,8 @@
   ],
   "scripts": {
     "test": "node --test",
-    "pack:check": "npm pack --dry-run"
+    "pack:check": "npm pack --dry-run",
+    "prepublishOnly": "node scripts/pin-release-trust.js --verify"
   },
   "repository": {
     "type": "git",

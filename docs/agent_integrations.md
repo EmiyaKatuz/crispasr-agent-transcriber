@@ -70,8 +70,6 @@ The MCP tools accept explicit local paths for:
 - `english_model`: the Cohere model selected after English detection
 - `chinese_model`: the Qwen3-ASR model selected after Chinese detection
 - `lid_model`: the FireRed language detection model used by `profile=auto`
-- `crispasr_bin`: an explicit CrispASR executable when auto-discovery is not
-  appropriate
 
 Keep these files in a stable local directory. Do not place them inside a
 temporary plugin cache because client updates may replace that cache.
@@ -83,6 +81,26 @@ help users choose and install the approved local model bundle.
 For video understanding, use `understand_video`. It returns a compact
 `agent_payload` and writes a full transcript/keyframe manifest plus synchronized
 JPEG screenshots under the selected output directory.
+
+## Native executable configuration
+
+Executable paths are operator-owned MCP server settings and are not accepted
+as tool arguments. By default, the server resolves `crispasr` and `ffmpeg`
+from absolute directories in the process startup `PATH`. Set `CRISPASR_BIN`
+or `FFMPEG_BIN` in the MCP server's `env` configuration when an explicit
+absolute executable path is required:
+
+```json
+{
+  "env": {
+    "CRISPASR_BIN": "/opt/crispasr/bin/crispasr",
+    "FFMPEG_BIN": "/usr/bin/ffmpeg"
+  }
+}
+```
+
+The server snapshots these values before handling requests and resolves each
+one to a canonical executable file when first needed.
 
 ## Compatibility contract
 

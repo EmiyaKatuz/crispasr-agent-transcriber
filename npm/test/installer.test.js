@@ -52,6 +52,10 @@ function sha256(filePath) {
   return crypto.createHash("sha256").update(fs.readFileSync(filePath)).digest("hex");
 }
 
+function releaseTrust(filePath) {
+  return { version: VERSION, pluginSha256: sha256(filePath) };
+}
+
 async function startReleaseServer(archivePath) {
   const server = http.createServer((request, response) => {
     if (request.url === `/v${VERSION}/${ARCHIVE_NAME}`) {
@@ -90,6 +94,7 @@ test("install, update, doctor, and uninstall preserve local data", async () => {
     marketplacePath,
     releaseVersion: VERSION,
     releaseBase: releaseServer.baseUrl,
+    releaseTrust: releaseTrust(archivePath),
     uvPath: "uv-test",
     ffmpegPath: "ffmpeg-test",
     skipDependencies: true,
@@ -108,9 +113,9 @@ test("install, update, doctor, and uninstall preserve local data", async () => {
     fs.writeFileSync(modelPath, "model-data");
     fs.writeFileSync(binaryPath, "binary-data");
 
-    createBundle(archivePath, "updated\n");
+    fs.writeFileSync(path.join(targetDir, "README.md"), "locally changed\n");
     await installPlugin({ ...commonOptions, update: true });
-    assert.equal(fs.readFileSync(path.join(targetDir, "README.md"), "utf8"), "updated\n");
+    assert.equal(fs.readFileSync(path.join(targetDir, "README.md"), "utf8"), "first\n");
     assert.equal(fs.readFileSync(modelPath, "utf8"), "model-data");
     assert.equal(fs.readFileSync(binaryPath, "utf8"), "binary-data");
 
@@ -259,6 +264,7 @@ for (const umask of [0o022, 0o000]) {
       const options = {
         homeDir, targetDir, skipMarketplace: true,
         releaseVersion: VERSION, releaseBase: server.baseUrl,
+        releaseTrust: releaseTrust(archivePath),
         uvPath: "uv-test", ffmpegPath: "ffmpeg-test",
         commandRunner: () => {
           executions += 1;
@@ -328,6 +334,7 @@ test("permission errors stop installation before executing code", async () => {
     await assert.rejects(installPlugin({
       homeDir: path.join(temporary, "home"), targetDir, skipMarketplace: true,
       releaseVersion: VERSION, releaseBase: server.baseUrl,
+      releaseTrust: releaseTrust(archivePath),
       uvPath: "uv-test", ffmpegPath: "ffmpeg-test",
       commandRunner: () => { executions += 1; },
     }), /permission denied fixture/);
@@ -355,6 +362,7 @@ test("release bundles cannot replace preserved data directories", async () => {
     await assert.rejects(installPlugin({
       homeDir: path.join(temporary, "home"), targetDir, skipMarketplace: true,
       releaseVersion: VERSION, releaseBase: server.baseUrl,
+      releaseTrust: releaseTrust(archivePath),
       uvPath: "uv-test", ffmpegPath: "ffmpeg-test", skipDependencies: true, skipCrispASR: true,
     }), (error) => error.code === "invalid_release_bundle");
     assert.equal(fs.readFileSync(original, "utf8"), "keep-model");

@@ -21,8 +21,10 @@ version you are actually publishing. Keep the version identical in
 ### Step 0: publish the GitHub Release and npm installer
 
 The npm package is a small installer. It does not include models or CrispASR
-binaries. It downloads the matching plugin ZIP from GitHub Releases and refuses
-to install it unless the SHA-256 checksum matches.
+binaries. The publish workflow rebuilds the deterministic plugin ZIP from the
+matching release tag and embeds its SHA-256 digest in the provenance-enabled
+npm package. The installer refuses to install a GitHub Release ZIP unless both
+the release checksum and downloaded bytes match that independent digest.
 
 1. Create or sign in to the npm account that owns the `@emiyakatuz` scope.
    Enable two-factor authentication.
@@ -56,8 +58,9 @@ to install it unless the SHA-256 checksum matches.
    ```
 
 5. After the GitHub Release succeeds, open **Actions > Publish npm installer >
-   Run workflow**. The workflow verifies the matching ZIP and checksum assets
-   before publishing the npm package.
+   Run workflow**. The workflow requires the selected commit to be the matching
+   version tag, rebuilds and pins the plugin digest, and verifies the uploaded
+   ZIP and checksum before publishing the npm package.
 
 6. Verify the public installer without changing files:
 

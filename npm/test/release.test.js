@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -9,10 +10,22 @@ import AdmZip from "adm-zip";
 import { InstallerError } from "../src/errors.js";
 import {
   assertSafeArchiveEntry,
+  assertSafeDownloadRedirect,
   assertSafeReleaseBase,
   expectedChecksum,
   extractZipSafely,
+  fetchReleaseBundle,
 } from "../src/release.js";
+
+function sha256(value) {
+  return crypto.createHash("sha256").update(value).digest("hex");
+}
+
+function downloadResponse(url, body) {
+  const response = new Response(body, { status: 200 });
+  Object.defineProperty(response, "url", { value: url });
+  return response;
+}
 
 test("checksum parser selects the requested asset", () => {
   const hash = "a".repeat(64);
@@ -33,6 +46,98 @@ test("release downloads require HTTPS except for localhost tests", () => {
     () => assertSafeReleaseBase("http://downloads.example.com/releases"),
     InstallerError,
   );
+});
+
+test("release redirects stay on approved download origins", () => {
+  const request = "https://github.com/example/project/releases/download/v1.0.0/plugin.zip";
+  const approved = "https://release-assets.githubusercontent.com/example/plugin.zip";
+  assert.equal(assertSafeDownloadRedirect(request, approved), approved);
+  assert.throws(
+    () => assertSafeDownloadRedirect(request, "https://downloads.example/plugin.zip"),
+    (error) => error instanceof InstallerError && error.code === "unsafe_release_redirect",
+  );
+});
+
+test("same-origin checksum cannot replace the npm-pinned digest", async () => {
+  const temporary = fs.mkdtempSync(path.join(os.tmpdir(), "crispasr-trust-test-"));
+  const version = "1.2.3";
+  const filename = `crispasr-agent-transcriber-plugin-${version}.zip`;
+  const maliciousArchive = Buffer.from("origin-controlled plugin");
+  let requests = 0;
+  try {
+    await assert.rejects(
+      fetchReleaseBundle({
+        version,
+        releaseBase: "https://downloads.example/releases",
+        destinationDir: temporary,
+        releaseTrust: { version, pluginSha256: sha256("trusted plugin") },
+        fetchImpl: async (url) => {
+          requests += 1;
+          return downloadResponse(
+            url,
+            `${sha256(maliciousArchive)}  ${filename}\n`,
+          );
+        },
+      }),
+      (error) =>
+        error instanceof InstallerError && error.code === "untrusted_release_checksum",
+    );
+    assert.equal(requests, 1);
+  } finally {
+    fs.rmSync(temporary, { recursive: true, force: true });
+  }
+});
+
+test("npm-pinned checksum rejects substituted archive bytes", async () => {
+  const temporary = fs.mkdtempSync(path.join(os.tmpdir(), "crispasr-bytes-test-"));
+  const version = "1.2.3";
+  const filename = `crispasr-agent-transcriber-plugin-${version}.zip`;
+  const trustedDigest = sha256("trusted plugin");
+  try {
+    await assert.rejects(
+      fetchReleaseBundle({
+        version,
+        releaseBase: "https://downloads.example/releases",
+        destinationDir: temporary,
+        releaseTrust: { version, pluginSha256: trustedDigest },
+        fetchImpl: async (url) =>
+          downloadResponse(
+            url,
+            url.endsWith("/SHA256SUMS")
+              ? `${trustedDigest}  ${filename}\n`
+              : Buffer.from("substituted plugin"),
+          ),
+      }),
+      (error) => error instanceof InstallerError && error.code === "checksum_mismatch",
+    );
+  } finally {
+    fs.rmSync(temporary, { recursive: true, force: true });
+  }
+});
+
+test("npm-pinned release bundles retain normal download behavior", async () => {
+  const temporary = fs.mkdtempSync(path.join(os.tmpdir(), "crispasr-trusted-test-"));
+  const version = "1.2.3";
+  const filename = `crispasr-agent-transcriber-plugin-${version}.zip`;
+  const archive = Buffer.from("trusted plugin");
+  const digest = sha256(archive);
+  try {
+    const bundle = await fetchReleaseBundle({
+      version,
+      releaseBase: "https://downloads.example/releases",
+      destinationDir: temporary,
+      releaseTrust: { version, pluginSha256: digest },
+      fetchImpl: async (url) =>
+        downloadResponse(
+          url,
+          url.endsWith("/SHA256SUMS") ? `${digest}  ${filename}\n` : archive,
+        ),
+    });
+    assert.equal(bundle.sha256, digest);
+    assert.deepEqual(fs.readFileSync(bundle.archivePath), archive);
+  } finally {
+    fs.rmSync(temporary, { recursive: true, force: true });
+  }
 });
 
 test("safe zip extracts under the destination", () => {

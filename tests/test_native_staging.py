@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import io
 import shutil
 import tarfile
@@ -12,8 +13,26 @@ import pytest
 
 from crispasr_agent_transcriber import crispasr_manager as manager
 from crispasr_agent_transcriber.errors import TranscriberError
-from crispasr_agent_transcriber.profiles import ENGLISH_PROFILE
-from crispasr_agent_transcriber.server_manager import ManagedCrispASRServer
+
+TEST_SHA256 = "a" * 64
+
+
+class FakeResponse:
+    def __init__(self, payload, *, url="https://release-assets.githubusercontent.com/archive"):
+        self.payload = io.BytesIO(payload)
+        self.url = url
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_exc):
+        self.payload.close()
+
+    def geturl(self):
+        return self.url
+
+    def read(self, size):
+        return self.payload.read(size)
 
 
 def make_archive(path, *, include_binary=True):
@@ -48,7 +67,7 @@ def test_native_archive_is_private_and_old_shared_file_is_preserved(
     make_archive(source)
     downloaded = []
 
-    def download(_url, destination):
+    def download(_release, destination):
         destination = Path(destination)
         downloaded.append(destination)
         assert destination.parent != shared
@@ -57,8 +76,13 @@ def test_native_archive_is_private_and_old_shared_file_is_preserved(
             assert destination.parent.stat().st_mode & 0o077 == 0
         shutil.copyfile(source, destination)
 
-    monkeypatch.setattr(manager.urllib.request, "urlretrieve", download)
-    release = manager.CrispASRRelease("test", "https://example.invalid/runtime", source.name)
+    monkeypatch.setattr(manager, "_download_verified_archive", download)
+    release = manager.CrispASRRelease(
+        "v0.8.0",
+        "https://github.com/CrispStrobe/CrispASR/releases/download/v0.8.0/runtime",
+        source.name,
+        TEST_SHA256,
+    )
     result = manager._install_from_release(release, tmp_path / "bin")
     assert result.read_bytes() == b"synthetic-runtime"
     assert (result.parent / "release" / "runtime-support.dat").read_bytes() == b"runtime-support"
@@ -72,7 +96,7 @@ def test_native_staging_is_cleaned_on_failure(tmp_path, monkeypatch, failure):
     make_archive(source, include_binary=failure != "missing_binary")
     downloads = []
 
-    def download(_url, destination):
+    def download(_release, destination):
         downloads.append(Path(destination))
         shutil.copyfile(source, destination)
         if failure == "download":
@@ -81,10 +105,15 @@ def test_native_staging_is_cleaned_on_failure(tmp_path, monkeypatch, failure):
     def fail_extract(*_args):
         raise OSError("synthetic extraction failure")
 
-    monkeypatch.setattr(manager.urllib.request, "urlretrieve", download)
+    monkeypatch.setattr(manager, "_download_verified_archive", download)
     if failure == "extract":
         monkeypatch.setattr(manager, "_extract_archive_safely", fail_extract)
-    release = manager.CrispASRRelease("test", "https://example.invalid/runtime", "runtime.zip")
+    release = manager.CrispASRRelease(
+        "v0.8.0",
+        "https://github.com/CrispStrobe/CrispASR/releases/download/v0.8.0/runtime.zip",
+        "runtime.zip",
+        TEST_SHA256,
+    )
     expected = TranscriberError if failure == "missing_binary" else OSError
     with pytest.raises(expected):
         manager._install_from_release(release, tmp_path / "bin")
@@ -97,14 +126,19 @@ def test_concurrent_native_installs_use_distinct_staging(tmp_path, monkeypatch):
     barrier = threading.Barrier(2)
     downloads = []
 
-    def download(_url, destination):
+    def download(_release, destination):
         destination = Path(destination)
         downloads.append(destination)
         shutil.copyfile(source, destination)
         barrier.wait(timeout=5)
 
-    monkeypatch.setattr(manager.urllib.request, "urlretrieve", download)
-    release = manager.CrispASRRelease("test", "https://example.invalid/runtime", "runtime.zip")
+    monkeypatch.setattr(manager, "_download_verified_archive", download)
+    release = manager.CrispASRRelease(
+        "v0.8.0",
+        "https://github.com/CrispStrobe/CrispASR/releases/download/v0.8.0/runtime.zip",
+        "runtime.zip",
+        TEST_SHA256,
+    )
     with ThreadPoolExecutor(max_workers=2) as pool:
         futures = [pool.submit(manager._install_from_release, release, tmp_path / str(i))
                    for i in range(2)]
@@ -113,45 +147,54 @@ def test_concurrent_native_installs_use_distinct_staging(tmp_path, monkeypatch):
     assert all(not path.parent.exists() for path in downloads)
 
 
-@pytest.mark.parametrize("entry", ["install", "update", "auto_install", "managed"])
+@pytest.mark.parametrize("entry", ["install", "update", "auto_install"])
 def test_native_install_entrypoints_share_private_staging(tmp_path, monkeypatch, entry):
     source = tmp_path / "fixture.zip"
     make_archive(source)
     downloads = []
 
-    def download(_url, destination):
+    def download(_release, destination):
         downloads.append(Path(destination))
         shutil.copyfile(source, destination)
 
-    release = manager.CrispASRRelease("test", "https://example.invalid/runtime", "runtime.zip")
-    monkeypatch.setattr(manager, "get_latest_release", lambda: release)
+    release = manager.CrispASRRelease(
+        "v0.8.0",
+        "https://github.com/CrispStrobe/CrispASR/releases/download/v0.8.0/runtime.zip",
+        "runtime.zip",
+        TEST_SHA256,
+    )
+    monkeypatch.setattr(manager, "get_release", lambda version, sha256: release)
     monkeypatch.setattr(manager, "find_binary", lambda **kwargs: None)
-    monkeypatch.setattr("crispasr_agent_transcriber.server_manager.find_binary", lambda **kw: None)
-    monkeypatch.setattr(manager.urllib.request, "urlretrieve", download)
+    monkeypatch.setattr(manager, "_download_verified_archive", download)
     destination = tmp_path / "bin"
-    if entry == "managed":
-        server = ManagedCrispASRServer.with_auto_install(
-            ENGLISH_PROFILE, bin_dir=str(destination), model="local.gguf",
+    if entry == "auto_install":
+        result = manager.ensure_binary(
+            bin_dir=destination,
+            auto_install=True,
+            version="v0.8.0",
+            sha256=TEST_SHA256,
         )
-        result = Path(server.crispasr_bin)
-    elif entry == "auto_install":
-        result = manager.ensure_binary(bin_dir=destination, auto_install=True)
     else:
-        result = getattr(manager, entry)(bin_dir=destination)
+        result = getattr(manager, entry)(
+            bin_dir=destination,
+            version="v0.8.0",
+            sha256=TEST_SHA256,
+        )
     assert result.read_bytes() == b"synthetic-runtime"
     assert downloads[0].parent.name.startswith("crispasr-download-")
     assert not downloads[0].parent.exists()
 
 
 def _install_fixture(tmp_path, monkeypatch, archive):
-    def download(_url, destination):
-        shutil.copyfile(archive, destination)
-
-    monkeypatch.setattr(manager.urllib.request, "urlretrieve", download)
+    payload = archive.read_bytes()
+    monkeypatch.setattr(
+        manager.urllib.request, "urlopen", lambda *_args, **_kwargs: FakeResponse(payload),
+    )
     release = manager.CrispASRRelease(
-        "test",
-        "https://example.invalid/runtime",
+        "v0.8.0",
+        f"https://github.com/CrispStrobe/CrispASR/releases/download/v0.8.0/{archive.name}",
         archive.name,
+        hashlib.sha256(payload).hexdigest(),
     )
     return manager._install_from_release(release, tmp_path / "bin")
 
@@ -241,3 +284,60 @@ def test_native_archive_rejects_oversized_members(tmp_path, monkeypatch):
         _install_fixture(tmp_path, monkeypatch, archive_path)
     assert error.value.code == "crispasr_unsafe_archive"
     assert not (tmp_path / "bin").exists()
+
+
+def test_checksum_mismatch_is_rejected_before_extraction(tmp_path, monkeypatch):
+    payload = b"attacker-controlled archive"
+    monkeypatch.setattr(
+        manager.urllib.request,
+        "urlopen",
+        lambda *_args, **_kwargs: FakeResponse(payload),
+    )
+    archive = tmp_path / "archive.zip"
+    release = manager.CrispASRRelease(
+        "v0.8.0",
+        "https://github.com/CrispStrobe/CrispASR/releases/download/v0.8.0/runtime.zip",
+        "runtime.zip",
+        "0" * 64,
+    )
+    with pytest.raises(TranscriberError) as exc_info:
+        manager._download_verified_archive(release, archive)
+    assert exc_info.value.code == "crispasr_checksum_mismatch"
+    assert not archive.exists()
+
+
+def test_matching_checksum_preserves_verified_archive(tmp_path, monkeypatch):
+    payload = b"authenticated archive"
+    monkeypatch.setattr(
+        manager.urllib.request,
+        "urlopen",
+        lambda *_args, **_kwargs: FakeResponse(payload),
+    )
+    archive = tmp_path / "archive.zip"
+    release = manager.CrispASRRelease(
+        "v0.8.0",
+        "https://github.com/CrispStrobe/CrispASR/releases/download/v0.8.0/runtime.zip",
+        "runtime.zip",
+        hashlib.sha256(payload).hexdigest(),
+    )
+    manager._download_verified_archive(release, archive)
+    assert archive.read_bytes() == payload
+
+
+def test_untrusted_redirect_is_rejected_before_writing(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        manager.urllib.request,
+        "urlopen",
+        lambda *_args, **_kwargs: FakeResponse(b"archive", url="https://evil.invalid/runtime"),
+    )
+    archive = tmp_path / "archive.zip"
+    release = manager.CrispASRRelease(
+        "v0.8.0",
+        "https://github.com/CrispStrobe/CrispASR/releases/download/v0.8.0/runtime.zip",
+        "runtime.zip",
+        TEST_SHA256,
+    )
+    with pytest.raises(TranscriberError) as exc_info:
+        manager._download_verified_archive(release, archive)
+    assert exc_info.value.code == "crispasr_download_origin_invalid"
+    assert not archive.exists()

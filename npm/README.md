@@ -8,10 +8,11 @@ Codex plugin and MCP server.
 npx @emiyakatuz/crispasr-agent-transcriber@latest install
 ```
 
-The installer downloads the matching GitHub Release, verifies its SHA-256
-checksum, installs Python/MCP dependencies with `uv`, installs the best
-available CrispASR binary (CUDA, then Vulkan, then CPU), and registers the
-plugin in the Codex Personal marketplace.
+The installer downloads the matching GitHub Release and verifies its SHA-256
+checksum against a digest embedded in the provenance-enabled npm package. It
+then installs Python/MCP dependencies with `uv`, installs the best available
+CrispASR binary (CUDA, then Vulkan, then CPU), and registers the plugin in the
+Codex Personal marketplace.
 
 Models are never downloaded during install/update. Run the explicit `models`
 command to download the approved recommended bundle into the plugin's `models/`

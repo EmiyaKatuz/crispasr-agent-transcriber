@@ -8,6 +8,12 @@ import AdmZip from "adm-zip";
 
 import { InstallerError } from "./errors.js";
 
+const SHA256_RE = /^[0-9a-f]{64}$/;
+const GITHUB_RELEASE_REDIRECT_ORIGINS = new Set([
+  "https://release-assets.githubusercontent.com",
+  "https://objects.githubusercontent.com",
+]);
+
 export function assertSafeReleaseBase(releaseBase) {
   let parsed;
   try {
@@ -28,6 +34,35 @@ export function assertSafeReleaseBase(releaseBase) {
   return parsed.toString().replace(/\/$/, "");
 }
 
+export function assertSafeDownloadRedirect(requestUrl, responseUrl) {
+  let requested;
+  let final;
+  try {
+    requested = new URL(requestUrl);
+    final = new URL(responseUrl);
+  } catch {
+    throw new InstallerError(
+      "The release download returned an invalid final URL.",
+      "unsafe_release_redirect",
+      { url: requestUrl, finalUrl: responseUrl },
+    );
+  }
+  const allowedOrigins = new Set([requested.origin]);
+  if (requested.origin === "https://github.com") {
+    for (const origin of GITHUB_RELEASE_REDIRECT_ORIGINS) {
+      allowedOrigins.add(origin);
+    }
+  }
+  if (!allowedOrigins.has(final.origin)) {
+    throw new InstallerError(
+      "The release download redirected to an unapproved origin.",
+      "unsafe_release_redirect",
+      { url: requestUrl, finalUrl: responseUrl },
+    );
+  }
+  return final.toString();
+}
+
 export async function downloadFile(url, destination, fetchImpl = globalThis.fetch) {
   const response = await fetchImpl(url, {
     headers: { "User-Agent": "crispasr-agent-transcriber-installer" },
@@ -40,6 +75,7 @@ export async function downloadFile(url, destination, fetchImpl = globalThis.fetc
       { url, status: response.status },
     );
   }
+  assertSafeDownloadRedirect(url, response.url);
   await pipeline(Readable.fromWeb(response.body), fs.createWriteStream(destination));
 }
 
@@ -57,6 +93,18 @@ export function expectedChecksum(checksumText, filename) {
     }
   }
   return null;
+}
+
+export function trustedPluginChecksum(version, releaseTrust) {
+  const expected = releaseTrust?.pluginSha256;
+  if (releaseTrust?.version !== version || !SHA256_RE.test(expected)) {
+    throw new InstallerError(
+      "This npm installer does not contain trust data for the requested plugin release.",
+      "untrusted_release",
+      { version },
+    );
+  }
+  return expected;
 }
 
 export function assertSafeArchiveEntry(entryName) {
@@ -129,15 +177,16 @@ export async function fetchReleaseBundle({
   version,
   releaseBase,
   destinationDir,
+  releaseTrust,
   fetchImpl = globalThis.fetch,
 }) {
+  const trustedExpected = trustedPluginChecksum(version, releaseTrust);
   const filename = `crispasr-agent-transcriber-plugin-${version}.zip`;
   const archivePath = path.join(destinationDir, filename);
   const checksumPath = path.join(destinationDir, "SHA256SUMS");
   const versionBase = `${assertSafeReleaseBase(releaseBase)}/v${version}`;
 
   await downloadFile(`${versionBase}/SHA256SUMS`, checksumPath, fetchImpl);
-  await downloadFile(`${versionBase}/${filename}`, archivePath, fetchImpl);
 
   const checksumText = fs.readFileSync(checksumPath, "utf8");
   const expected = expectedChecksum(checksumText, filename);
@@ -148,12 +197,20 @@ export async function fetchReleaseBundle({
       { filename },
     );
   }
+  if (expected !== trustedExpected) {
+    throw new InstallerError(
+      "The release checksum does not match the digest embedded in the npm installer.",
+      "untrusted_release_checksum",
+      { filename, expected, trustedExpected },
+    );
+  }
+  await downloadFile(`${versionBase}/${filename}`, archivePath, fetchImpl);
   const actual = sha256File(archivePath);
-  if (actual !== expected) {
+  if (actual !== trustedExpected) {
     throw new InstallerError(
       "The downloaded plugin archive failed SHA-256 verification.",
       "checksum_mismatch",
-      { filename, expected, actual },
+      { filename, expected: trustedExpected, actual },
     );
   }
   return { archivePath, filename, sha256: actual };
