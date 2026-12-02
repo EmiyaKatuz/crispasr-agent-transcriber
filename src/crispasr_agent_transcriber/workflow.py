@@ -133,6 +133,7 @@ def run_transcription(
     hotwords: str | None = None,
     no_timestamps: bool = False,
     api_key: str | None = None,
+    max_audio_bytes: int | None = None,
     lid_backend: str = "firered",
     lid_model: str | None = None,
 ) -> TranscriptionResult:
@@ -143,7 +144,9 @@ def run_transcription(
         server_url = validate_server_url(server_url, allow_remote=allow_remote_server)
     out_dir = resolve_local_path(out_dir)
 
-    with prepare_media(input_path, preprocess=preprocess) as prepared:
+    with prepare_media(
+        input_path, preprocess=preprocess, max_audio_bytes=max_audio_bytes
+    ) as prepared:
         # Language detection (standalone CLI, before server start)
         if profile_name == "auto":
             if not lid_model:
@@ -230,7 +233,11 @@ def run_transcription(
                 text, raw_response = client.transcribe(
                     prepared.upload_path, options
                 )
-        finally:
+        except BaseException:
+            if server:
+                server.stop(force=True)
+            raise
+        else:
             if server and not keep_server:
                 server.stop()
 

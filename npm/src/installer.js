@@ -1,7 +1,7 @@
+import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 
 import {
@@ -182,10 +182,12 @@ function resolvePrerequisites(options) {
 
 export function inspectModels(targetDir) {
   const modelsDir = path.join(targetDir, "models");
+  const directory = fs.lstatSync(modelsDir, { throwIfNoEntry: false });
   return MODEL_SPECS.map((model) => ({
     ...model,
     path: path.join(modelsDir, model.filename),
-    installed: fs.existsSync(path.join(modelsDir, model.filename)),
+    installed: Boolean(directory?.isDirectory() &&
+      fs.lstatSync(path.join(modelsDir, model.filename), { throwIfNoEntry: false })?.isFile()),
   }));
 }
 
@@ -221,22 +223,32 @@ function findModelSpec(modelId) {
   return match;
 }
 
-async function writeResponseBody(response, destination) {
-  if (response.body) {
-    await pipeline(Readable.fromWeb(response.body), fs.createWriteStream(destination));
-    return;
+function modelFileInfo(filename) {
+  const info = fs.lstatSync(filename, { throwIfNoEntry: false });
+  if (info && !info.isFile()) {
+    throw new InstallerError("Model storage requires regular files.", "unsafe_model_path");
   }
-  if (response.arrayBuffer) {
-    fs.writeFileSync(destination, Buffer.from(await response.arrayBuffer()));
-    return;
+  return info;
+}
+
+async function* verifiedModelBytes(stream, spec) {
+  let size = 0;
+  const digest = createHash("sha256");
+  for await (const chunk of stream) {
+    size += chunk.length;
+    if (size > spec.sizeBytes) break;
+    digest.update(chunk);
+    yield chunk;
   }
-  throw new InstallerError("The model download response did not include a body.", "empty_model_download");
+  if (size !== spec.sizeBytes || digest.digest("hex") !== spec.sha256) {
+    throw new InstallerError("Model size or SHA-256 differs from the catalog.", "model_integrity_error");
+  }
 }
 
 function writeModelManifest(modelsDir, entries) {
   const manifestPath = path.join(modelsDir, MODEL_MANIFEST);
   let existing = { models: [] };
-  if (fs.existsSync(manifestPath)) {
+  if (modelFileInfo(manifestPath)) {
     try {
       existing = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
     } catch {
@@ -246,25 +258,46 @@ function writeModelManifest(modelsDir, entries) {
   const byId = new Map(
     (existing.models || []).filter((item) => item.id).map((item) => [item.id, item]),
   );
-  for (const entry of entries) byId.set(entry.id, entry);
+  let changed = false;
+  for (const entry of entries) {
+    const previous = byId.get(entry.id);
+    if (previous?.sha256 === entry.sha256 && previous?.sizeBytes === entry.sizeBytes) continue;
+    byId.set(entry.id, entry);
+    changed = true;
+  }
+  if (!changed) return manifestPath;
   const manifest = {
     updatedAt: new Date().toISOString(),
     models: [...byId.values()].sort((a, b) => a.id.localeCompare(b.id)),
   };
-  fs.writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`, "utf8");
+  const partial = path.join(modelsDir, `.${MODEL_MANIFEST}.${randomUUID()}.part`);
+  try {
+    fs.writeFileSync(partial, JSON.stringify(manifest, null, 2) + "\n", { flag: "wx", mode: 0o600 });
+    fs.renameSync(partial, manifestPath);
+  } finally {
+    fs.rmSync(partial, { force: true });
+  }
   return manifestPath;
 }
 
 async function downloadOneModel(spec, modelsDir, options) {
   const destination = path.join(modelsDir, spec.filename);
-  if (fs.existsSync(destination) && !options.overwrite) {
+  const publicPath = path.join(options.modelsDir, spec.filename);
+  if (modelFileInfo(destination) && !options.overwrite) {
+    for await (const _chunk of verifiedModelBytes(fs.createReadStream(destination), spec)) {
+      // Consume the local file before reporting a verified cache hit.
+    }
     return {
       id: spec.id,
       filename: spec.filename,
-      path: destination,
+      path: publicPath,
       downloaded: false,
       skipped: true,
       reason: "already_exists",
+      role: spec.role,
+      sizeBytes: spec.sizeBytes,
+      sha256: spec.sha256,
+      downloadUrl: spec.downloadUrl,
       url: spec.url,
     };
   }
@@ -274,7 +307,7 @@ async function downloadOneModel(spec, modelsDir, options) {
     throw new InstallerError("This Node.js runtime does not provide fetch.", "fetch_unavailable");
   }
 
-  const partial = `${destination}.part`;
+  const partial = `${destination}.${randomUUID()}.part`;
   try {
     const response = await fetchImpl(spec.downloadUrl);
     if (!response.ok) {
@@ -284,10 +317,19 @@ async function downloadOneModel(spec, modelsDir, options) {
         url: spec.downloadUrl,
       });
     }
-    await writeResponseBody(response, partial);
-    if (options.overwrite) fs.rmSync(destination, { force: true });
+    const final = new URL(response.url);
+    if (final.protocol !== "https:" || final.port || final.username || final.password ||
+        !/(^|\.)(huggingface\.co|hf\.co)$/.test(final.hostname)) {
+      throw new InstallerError("Untrusted model download origin.", "model_download_origin_invalid");
+    }
+    if (!response.body) throw new InstallerError("Missing model data.", "empty_model_download");
+    options.checkDirectory();
+    const fd = fs.openSync(partial, "wx", 0o600);
+    await pipeline(verifiedModelBytes(response.body, spec), fs.createWriteStream(partial, { fd }));
+    options.checkDirectory();
     fs.renameSync(partial, destination);
   } catch (error) {
+    options.checkDirectory();
     fs.rmSync(partial, { force: true });
     if (error instanceof InstallerError) throw error;
     throw new InstallerError("Model download failed.", "model_download_failed", {
@@ -301,13 +343,14 @@ async function downloadOneModel(spec, modelsDir, options) {
     id: spec.id,
     role: spec.role,
     filename: spec.filename,
-    path: destination,
+    path: publicPath,
     downloaded: true,
     skipped: false,
     url: spec.url,
     downloadUrl: spec.downloadUrl,
     downloadedAt: new Date().toISOString(),
-    sizeBytes: fs.statSync(destination).size,
+    sizeBytes: spec.sizeBytes,
+    sha256: spec.sha256,
   };
 }
 
@@ -328,12 +371,30 @@ export async function downloadModels(options = {}) {
   }
 
   fs.mkdirSync(modelsDir, { recursive: true });
-  const results = [];
-  for (const spec of specs) {
-    results.push(await downloadOneModel(spec, modelsDir, options));
+  const directory = fs.lstatSync(modelsDir, { bigint: true });
+  function checkDirectory() {
+    const current = fs.lstatSync(modelsDir, { bigint: true });
+    if (!current.isDirectory() || current.dev !== directory.dev || current.ino !== directory.ino) {
+      throw new InstallerError("Unsafe model directory.", "unsafe_model_path");
+    }
   }
-  const downloaded = results.filter((item) => item.downloaded);
-  const manifestPath = downloaded.length > 0 ? writeModelManifest(modelsDir, downloaded) : null;
+  checkDirectory();
+  // Linux permits directory-relative I/O through an open descriptor in procfs.
+  const fd = process.platform === "linux"
+    ? fs.openSync(modelsDir, fs.constants.O_DIRECTORY | fs.constants.O_NOFOLLOW) : null;
+  const results = [];
+  try {
+    const root = fd === null ? modelsDir : "/proc/self/fd/" + fd;
+    for (const spec of specs) {
+      checkDirectory();
+      results.push(await downloadOneModel(spec, root, { ...options, modelsDir, checkDirectory }));
+    }
+    checkDirectory();
+    writeModelManifest(root, results);
+  } finally {
+    if (fd !== null) fs.closeSync(fd);
+  }
+  const manifestPath = path.join(modelsDir, MODEL_MANIFEST);
   const paths = resolveModelPaths(targetDir);
   return {
     command: "models",

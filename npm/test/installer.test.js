@@ -41,7 +41,7 @@ test("model sources point to exact Hugging Face repositories", () => {
   );
   assert.equal(
     MODEL_SPECS.find((model) => model.id === "english-q4")?.downloadUrl,
-    "https://huggingface.co/cstr/cohere-transcribe-03-2026-GGUF/resolve/main/cohere-transcribe-q4_k.gguf",
+    "https://huggingface.co/cstr/cohere-transcribe-03-2026-GGUF/resolve/4e98a8c31c95a92d651e60e3bfae4fe29fc6e026/cohere-transcribe-q4_k.gguf",
   );
   for (const model of MODEL_SPECS) {
     assert.notEqual(model.url, "https://huggingface.co/cstr");
@@ -192,6 +192,11 @@ test("downloadModels downloads only approved model ids and writes a manifest", a
   const homeDir = path.join(temporary, "home");
   const targetDir = path.join(homeDir, "plugins", "crispasr-agent-transcriber");
   const requests = [];
+  const model = MODEL_SPECS.find((spec) => spec.id === "english-q4");
+  const original = { sha256: model.sha256, sizeBytes: model.sizeBytes };
+  const bytes = Buffer.from("model-data");
+  Object.assign(model, { sha256: crypto.createHash("sha256").update(bytes).digest("hex"),
+    sizeBytes: bytes.length });
   try {
     const result = await downloadModels({
       homeDir,
@@ -199,11 +204,9 @@ test("downloadModels downloads only approved model ids and writes a manifest", a
       modelIds: ["english-q4"],
       fetchImpl: async (url) => {
         requests.push(url);
-        return {
-          ok: true,
-          status: 200,
-          arrayBuffer: async () => Buffer.from("model-data"),
-        };
+        const response = new Response(bytes);
+        Object.defineProperty(response, "url", { value: url });
+        return response;
       },
     });
 
@@ -211,7 +214,7 @@ test("downloadModels downloads only approved model ids and writes a manifest", a
     assert.equal(requests.length, 1);
     assert.equal(
       requests[0],
-      "https://huggingface.co/cstr/cohere-transcribe-03-2026-GGUF/resolve/main/cohere-transcribe-q4_k.gguf",
+      "https://huggingface.co/cstr/cohere-transcribe-03-2026-GGUF/resolve/4e98a8c31c95a92d651e60e3bfae4fe29fc6e026/cohere-transcribe-q4_k.gguf",
     );
     assert.equal(fs.readFileSync(modelPath, "utf8"), "model-data");
     assert.equal(fs.existsSync(path.join(targetDir, "models", "model-manifest.json")), true);
@@ -226,7 +229,11 @@ test("downloadModels downloads only approved model ids and writes a manifest", a
       },
     });
     assert.equal(skipped.results[0].skipped, true);
+    fs.writeFileSync(modelPath, "invalid");
+    await assert.rejects(downloadModels({ homeDir, targetDir, modelIds: ["english-q4"] }),
+      (error) => error.code === "model_integrity_error");
   } finally {
+    Object.assign(model, original);
     fs.rmSync(temporary, { recursive: true, force: true });
   }
 });

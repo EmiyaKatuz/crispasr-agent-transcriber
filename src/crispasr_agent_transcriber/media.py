@@ -72,7 +72,10 @@ def _run_json_command(command: list[str]) -> dict:
             capture_output=True,
             text=True,
             shell=False,
+            timeout=30,
         )
+    except subprocess.TimeoutExpired as exc:
+        raise MediaError("Media probing timed out.") from exc
     except FileNotFoundError as exc:
         raise MediaError("Required media tool was not found.", command=command[0]) from exc
     except subprocess.CalledProcessError as exc:
@@ -115,8 +118,8 @@ def probe_media(path: Path) -> MediaInfo:
                 "ffprobe",
                 "-v",
                 "error",
-                "-show_streams",
-                "-show_format",
+                "-show_entries",
+                "stream=codec_type,codec_name,duration,sample_rate,channels:format=duration,format_name",
                 "-of",
                 "json",
                 str(path),
@@ -164,7 +167,7 @@ def needs_preprocess(path: Path, info: MediaInfo, mode: PreprocessMode) -> bool:
     )
 
 
-def convert_to_wav(input_path: Path, output_path: Path) -> None:
+def convert_to_wav(input_path: Path, output_path: Path, *, max_bytes: int | None = None) -> None:
     if not shutil.which("ffmpeg"):
         raise MediaError("ffmpeg is required to convert media before transcription.")
     command = [
@@ -182,10 +185,17 @@ def convert_to_wav(input_path: Path, output_path: Path) -> None:
         "16000",
         "-c:a",
         "pcm_s16le",
+        *(["-fs", str(max_bytes)] if max_bytes is not None else []),
         str(output_path),
     ]
     try:
-        subprocess.run(command, check=True, capture_output=True, text=True, shell=False)
+        subprocess.run(
+            command, check=True, capture_output=True, text=True, shell=False, timeout=600
+        )
+        if max_bytes is not None and output_path.stat().st_size >= max_bytes:
+            raise MediaError("Decoded audio exceeds the video job size limit.")
+    except subprocess.TimeoutExpired as exc:
+        raise MediaError("Media conversion timed out.") from exc
     except subprocess.CalledProcessError as exc:
         raise MediaError(
             "ffmpeg failed to prepare media.",
@@ -199,6 +209,7 @@ def prepare_media(
     path: str | Path,
     *,
     preprocess: PreprocessMode = "auto",
+    max_audio_bytes: int | None = None,
 ) -> Iterator[PreparedMedia]:
     original_path = validate_local_file(path)
     info = probe_media(original_path)
@@ -214,9 +225,13 @@ def prepare_media(
     if needs_preprocess(original_path, info, preprocess):
         temp_dir = tempfile.TemporaryDirectory(prefix="crispasr-agent-")
         upload_path = Path(temp_dir.name) / "prepared.wav"
-        convert_to_wav(original_path, upload_path)
-        converted = True
-        info = probe_media(upload_path)
+        try:
+            convert_to_wav(original_path, upload_path, max_bytes=max_audio_bytes)
+            converted = True
+            info = probe_media(upload_path)
+        except BaseException:
+            temp_dir.cleanup()
+            raise
 
     prepared = PreparedMedia(
         original_path=original_path,
@@ -282,7 +297,12 @@ def create_probe_windows(
             str(out_path),
         ]
         try:
-            subprocess.run(command, check=True, capture_output=True, text=True, shell=False)
+            subprocess.run(
+                command, check=True, capture_output=True, text=True, shell=False, timeout=60
+            )
+        except subprocess.TimeoutExpired as exc:
+            temp_dir.cleanup()
+            raise MediaError("Language detection sampling timed out.") from exc
         except subprocess.CalledProcessError as exc:
             temp_dir.cleanup()
             raise MediaError(

@@ -266,6 +266,9 @@ Video files are detected automatically. ffmpeg extracts the audio track to a
 temporary mono 16 kHz WAV before sending it to CrispASR. The temporary file
 is deleted when transcription finishes.
 
+Set the `CRISPASR_API_KEY` environment variable when the server requires authentication.
+Remote servers require HTTPS and explicit opt-in. Managed servers bind to loopback.
+
 ### All CLI flags
 
 ```
@@ -293,7 +296,6 @@ is deleted when transcription finishes.
 --hotwords WORD,WORD       Comma-separated hotwords
 --no-timestamps
 --preprocess auto|always|never
---api-key KEY              If CRISPASR_API_KEYS is enabled
 --crispasr-bin-dir PATH
 --crispasr-bin PATH
 --install-crispasr

@@ -41,7 +41,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--allow-remote-server",
         action="store_true",
-        help="Allow non-localhost CrispASR server URLs. Use only for trusted servers.",
+        help="Allow HTTPS connections to a trusted remote CrispASR server.",
     )
     parser.add_argument(
         "--manage-server",
@@ -104,11 +104,7 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Ask CrispASR to omit timestamps when supported.",
     )
-    parser.add_argument(
-        "--api-key",
-        default=os.environ.get("CRISPASR_API_KEY"),
-        help="CrispASR API key, if CRISPASR_API_KEYS is enabled.",
-    )
+
     parser.add_argument("--lid-backend", default="firered",
         help="CrispASR audio-LID backend (firered, whisper, silero).")
     parser.add_argument("--lid-model", default=None,
@@ -252,7 +248,10 @@ def _handle_setup_command(args: argparse.Namespace) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
-    args = parser.parse_args(argv)
+    arguments = sys.argv[1:] if argv is None else argv
+    if any(arg.split("=", 1)[0] == "--api-key" for arg in arguments):
+        parser.error("Set CRISPASR_API_KEY in the environment to supply credentials.")
+    args = parser.parse_args(arguments)
 
     try:
         setup_rc = _handle_setup_command(args)
@@ -308,7 +307,7 @@ def main(argv: list[str] | None = None) -> int:
             diarize_method=args.diarize_method,
             hotwords=args.hotwords,
             no_timestamps=args.no_timestamps,
-            api_key=args.api_key,
+            api_key=os.environ.get("CRISPASR_API_KEY"),
             lid_backend=args.lid_backend,
             lid_model=args.lid_model or default_lid_model,
         )

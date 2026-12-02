@@ -3,6 +3,7 @@ from __future__ import annotations
 import subprocess
 import time
 from dataclasses import dataclass, field
+from ipaddress import ip_address
 from pathlib import Path
 
 import httpx
@@ -66,6 +67,16 @@ class ManagedCrispASRServer:
         )
 
     def build_command(self) -> list[str]:
+        if self.host.lower() == "localhost":
+            self.host = "127.0.0.1"
+        try:
+            address = ip_address(self.host)
+        except ValueError:
+            raise ServerError("Managed servers require a loopback bind address.") from None
+        if not address.is_loopback or "%" in str(address):
+            raise ServerError("Managed servers require a loopback bind address.")
+        if any(arg.split("=", 1)[0] in {"--host", "--port"} for arg in self.extra_args):
+            raise ServerError("Configure the managed address using host and port.")
         return [
             *self.profile.server_command(
                 crispasr_bin=self.crispasr_bin,

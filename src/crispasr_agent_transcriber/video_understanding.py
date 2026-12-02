@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 import shutil
 import subprocess
+import time
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -14,6 +16,18 @@ from .local_paths import resolve_local_path
 from .media import probe_media, validate_local_file
 from .schemas import MediaInfo, ResponseFormat, TranscriptionResult
 from .workflow import run_transcription
+
+MAX_KEYFRAMES = 32
+MAX_FRAME_BYTES = 4 * 1024 * 1024
+MAX_VIDEO_BYTES = 4 * 1024**3
+MAX_VIDEO_SECONDS = 4 * 60 * 60
+
+
+def _check_keyframe_options(count: int, interval: float) -> None:
+    if type(count) is not int or not 1 <= count <= MAX_KEYFRAMES:
+        raise MediaError(f"max_keyframes must be between 1 and {MAX_KEYFRAMES}.")
+    if not math.isfinite(interval) or interval < 1:
+        raise MediaError("Keyframe interval must be finite and at least one second.")
 
 
 @dataclass
@@ -69,6 +83,8 @@ def extract_segments(raw_response: Any) -> list[dict[str, Any]]:
     if not isinstance(raw_segments, list):
         return []
 
+    if len(raw_segments) > 10000:
+        raise MediaError("Video segment count exceeds 10,000.")
     segments: list[dict[str, Any]] = []
     for index, raw in enumerate(raw_segments):
         if not isinstance(raw, dict):
@@ -103,10 +119,9 @@ def build_keyframe_plan(
     interval_seconds: float = 30.0,
     max_keyframes: int = 12,
 ) -> list[dict[str, Any]]:
-    if max_keyframes < 1:
-        raise MediaError("max_keyframes must be at least 1.", max_keyframes=max_keyframes)
-    if interval_seconds <= 0:
-        raise MediaError("keyframe interval must be positive.", interval_seconds=interval_seconds)
+    _check_keyframe_options(max_keyframes, interval_seconds)
+    if len(segments) > 10000:
+        raise MediaError("Video segment count exceeds 10,000.")
 
     candidates: list[dict[str, Any]] = []
     for segment in segments:
@@ -172,6 +187,9 @@ def capture_keyframes(
     plan: list[dict[str, Any]],
     ffmpeg_bin: str = "ffmpeg",
 ) -> list[dict[str, Any]]:
+    if len(plan) > MAX_KEYFRAMES:
+        raise MediaError("Keyframe plan exceeds the per-video limit.")
+    deadline = time.monotonic() + 120
     video_path = resolve_local_path(video_path)
     output_dir = resolve_local_path(output_dir)
     if shutil.which(ffmpeg_bin) is None and not Path(ffmpeg_bin).is_file():
@@ -191,23 +209,38 @@ def capture_keyframes(
             "-loglevel",
             "error",
             "-y",
+            "-nostdin",
+            "-threads", "1",
+            "-max_pixels", "33554432",
             "-ss",
             f"{timestamp:.3f}",
             "-i",
             str(video_path),
             "-frames:v",
             "1",
+            "-vf", "scale=1280:720:force_original_aspect_ratio=decrease",
+            "-fs", str(MAX_FRAME_BYTES),
             "-q:v",
             "2",
             str(image_path),
         ]
         try:
-            subprocess.run(command, check=True, capture_output=True, text=True, shell=False)
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise MediaError("Video keyframe capture exceeded its time limit.")
+            subprocess.run(command, check=True, stdout=subprocess.DEVNULL,
+                           stderr=subprocess.DEVNULL, shell=False, timeout=min(30, remaining))
+            if image_path.stat().st_size > MAX_FRAME_BYTES:
+                image_path.unlink()
+                raise MediaError("Keyframe exceeds its output limit.")
+        except subprocess.TimeoutExpired as exc:
+            image_path.unlink(missing_ok=True)
+            raise MediaError("Timed out capturing a video keyframe.") from exc
         except subprocess.CalledProcessError as exc:
             raise MediaError(
                 "ffmpeg failed to capture a video keyframe.",
                 command=command,
-                stderr=exc.stderr[-1000:],
+                returncode=exc.returncode,
             ) from exc
         frames.append(
             {
@@ -270,17 +303,27 @@ def run_video_understanding(
     response_format: ResponseFormat = "verbose_json",
     **transcription_options: Any,
 ) -> VideoUnderstandingResult:
+    _check_keyframe_options(max_keyframes, keyframe_interval_seconds)
+    if not 1 <= max_return_text_chars <= 64000:
+        raise MediaError("max_return_text_chars must be between 1 and 64000.")
     out_dir = resolve_local_path(out_dir)
     video_path = validate_local_file(input_path)
+    if video_path.stat().st_size > MAX_VIDEO_BYTES:
+        raise MediaError("Video input exceeds 4 GiB.")
     media_info = probe_media(video_path)
     if media_info.kind != "video":
         raise MediaError("Video understanding requires a local video file.", path=str(video_path))
+
+    duration = media_info.duration_seconds
+    if duration is None or not 0 < duration <= MAX_VIDEO_SECONDS:
+        raise MediaError("Video understanding requires a known duration of at most four hours.")
 
     result: TranscriptionResult = run_transcription(
         video_path,
         profile_name=profile_name,
         response_format=response_format,
         out_dir=out_dir,
+        max_audio_bytes=MAX_VIDEO_SECONDS * 32000 + 65536,
         **transcription_options,
     )
 

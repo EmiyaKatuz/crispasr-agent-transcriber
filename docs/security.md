@@ -8,13 +8,13 @@
   unrecognized reparse providers and device namespaces fail closed. This check assumes
   other users cannot concurrently replace trusted directories; it is not a filesystem sandbox.
 - The default server must be on localhost.
-- Remote server URLs require an explicit opt-in flag.
+- Remote servers require HTTPS and explicit opt-in. Managed servers bind only to loopback.
 - Loopback health, backend, transcription and managed-readiness requests connect directly,
   independent of environment proxy settings, including when remote servers are allowed.
 - Server URLs reject username/password userinfo before requests. URL validation errors
   omit the supplied address; transcription metadata and video manifests use the validated URL.
-- API keys use the separate request-header option. Explicitly opted-in remote endpoints
-  retain HTTPX environment proxy and certificate configuration.
+- The CLI reads bearer credentials from the `CRISPASR_API_KEY` environment variable.
+  Explicitly opted-in remote endpoints retain HTTPX environment proxy and certificate configuration.
 - Local HTTPS uses HTTPX's default trust store without environment CA overrides.
   Python callers needing a private CA can pass an explicitly configured `ssl.SSLContext`
   as `CrispASRClient(..., ssl_context=context)`.
@@ -49,3 +49,7 @@
 - Updates replace managed code only and preserve `models/`, `bin/`, and `outputs/`.
 - Normal uninstall preserves local data; destructive removal requires `--purge-data`.
 - Video understanding writes keyframe screenshots and agent context files only under the selected output directory.
+- Model downloads use commit-pinned Hugging Face URLs and verify the catalog size and SHA-256
+  before replacing a file. Explicit download requests also verify cached files.
+- Video understanding accepts files up to 4 GiB and four hours, with 1–32 keyframes at an
+  interval of at least one second. Frame extraction has a two-minute budget per video.

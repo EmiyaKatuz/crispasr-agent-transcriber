@@ -143,9 +143,11 @@ def test_remote_server_requires_opt_in_and_keeps_proxy_support(monkeypatch):
         with pytest.raises(ServerError):
             CrispASRClient("http://example.invalid")
         assert requests == []
-        with CrispASRClient("http://example.invalid", allow_remote=True) as client:
-            assert client.health().backend == "cohere"
-        assert requests[0][1] == "http://example.invalid/health"
+        with pytest.raises(ServerError, match="HTTPS"):
+            CrispASRClient("http://example.invalid", allow_remote=True, api_key="fixture")
+        assert requests == []
+        with CrispASRClient("https://example.invalid", allow_remote=True) as client:
+            assert client.base_url == "https://example.invalid"
 
 
 def test_local_https_ignores_environment_ca_files(tmp_path, monkeypatch):
@@ -214,3 +216,38 @@ def test_transcription_and_video_outputs_use_validated_url(tmp_path, monkeypatch
         for file in tmp_path.rglob("*.json"):
             assert "synthetic-secret-key" not in file.read_text(encoding="utf-8")
         assert "synthetic-secret-key" not in caplog.text
+
+
+@pytest.mark.parametrize("host", ["0.0.0.0", "::"])
+def test_managed_bind_is_validated_before_start(monkeypatch, host):
+    monkeypatch.setattr("subprocess.Popen", lambda *_a, **_kw: pytest.fail("unexpected process"))
+    server = ManagedCrispASRServer(ENGLISH_PROFILE, host=host, keep_server=True)
+    with pytest.raises(ServerError, match="loopback"):
+        server.start()
+
+
+def test_rejected_client_stops_kept_server(tmp_path, monkeypatch):
+    wav = write_tone_wav(tmp_path / "tone.wav")
+    stopped = []
+    server = SimpleNamespace(transport=lambda: None, stop=lambda *, force: stopped.append(force))
+    monkeypatch.setattr("crispasr_agent_transcriber.workflow._build_server",
+                        lambda **_: (server, "http://example.invalid"))
+    with pytest.raises(ServerError):
+        run_transcription(wav, profile_name="english", manage_server=True,
+                          model="local.gguf", keep_server=True)
+    assert stopped == [True]
+
+
+def test_cli_credentials_are_read_from_environment(monkeypatch, capsys):
+    monkeypatch.setenv("CRISPASR_API_KEY", "fixture-from-environment")
+    supplied = []
+    def capture(*_args, **kwargs):
+        supplied.append(kwargs["api_key"])
+        raise ServerError("fixture stop")
+
+    monkeypatch.setattr("crispasr_agent_transcriber.cli.run_transcription", capture)
+    assert main(["fixture.wav", "--profile", "english", "--server-url", "https://localhost"]) == 2
+    assert supplied == ["fixture-from-environment"]
+    with pytest.raises(SystemExit):
+        main(["--api-key", "fixture-from-argv"])
+    assert "fixture-from-argv" not in capsys.readouterr().err

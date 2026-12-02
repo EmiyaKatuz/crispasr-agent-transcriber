@@ -113,3 +113,12 @@ def test_run_video_understanding_persists_manifest(tmp_path: Path, monkeypatch) 
     assert len(manifest["keyframes"]) == 1
     assert result.agent_payload["transcript_text"] == "agent"
     assert result.agent_payload["transcript_truncated"] is True
+
+
+@pytest.mark.parametrize("options", [
+    {"max_keyframes": 33}, {"keyframe_interval_seconds": 0.5},
+    {"keyframe_interval_seconds": float("nan")}, {"max_return_text_chars": 0},
+])
+def test_video_budget_checked_before_accessing_media(options):
+    with pytest.raises(MediaError):
+        run_video_understanding("missing.mp4", **options)

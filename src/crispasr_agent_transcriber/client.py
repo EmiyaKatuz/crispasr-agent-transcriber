@@ -11,8 +11,6 @@ import httpx
 from .errors import CrispASRRequestError, ServerError
 from .schemas import HealthStatus, TranscriptionOptions
 
-LOCAL_HOSTS = {"127.0.0.1", "localhost", "::1"}
-
 
 def validate_server_url(base_url: str, *, allow_remote: bool = False) -> str:
     # Inspect raw userinfo as well: HTTPX normalizes an empty userinfo away.
@@ -29,12 +27,14 @@ def validate_server_url(base_url: str, *, allow_remote: bool = False) -> str:
         )
     if url.scheme not in {"http", "https"} or not url.host:
         raise ServerError("CrispASR server URL must be an absolute http(s) URL.")
-    host = url.host
-    if not allow_remote and host not in LOCAL_HOSTS:
+    remote = server_trusts_environment(str(url))
+    if remote and not allow_remote:
         raise ServerError(
             "Remote CrispASR server URLs are blocked by default.",
             hint="Use --allow-remote-server only when you trust that server.",
         )
+    if remote and url.scheme == "http":
+        raise ServerError("Remote CrispASR servers require HTTPS.")
     return str(url).rstrip("/")
 
 
