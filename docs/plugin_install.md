@@ -62,10 +62,13 @@ uv sync --extra dev --extra mcp
 ### 3. Install CrispASR binary
 
 ```powershell
-uv run python scripts/transcribe.py --install-crispasr
+uv run python scripts/transcribe.py --install-crispasr `
+  --crispasr-version <exact-release-tag> `
+  --crispasr-sha256 <trusted-platform-archive-sha256>
 ```
 
-This auto-detects your hardware:
+Obtain the digest from an independent trusted release record, not from the mutable
+release response used for the download. The command auto-detects your hardware:
 - **CUDA** — if `nvidia-smi` works or `CUDA_PATH` is set
 - **Vulkan** — if `vulkaninfo` is available (only when CUDA is absent)
 - **CPU** — fallback

@@ -4,6 +4,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 from crispasr_agent_transcriber.crispasr_manager import (
     EXE_NAME,
     CrispASRRelease,
@@ -17,6 +19,7 @@ from crispasr_agent_transcriber.crispasr_manager import (
     find_binary,
     update,
 )
+from crispasr_agent_transcriber.errors import TranscriberError
 
 
 class TestPlatformKey:
@@ -142,6 +145,10 @@ class TestResolveAsset:
         assert result is not None
         assert result.asset_name == "crispasr-windows-x86_64-cuda.zip"
         assert result.version == "v0.8.0"
+        assert result.download_url == (
+            "https://github.com/CrispStrobe/CrispASR/releases/download/"
+            "v0.8.0/crispasr-windows-x86_64-cuda.zip"
+        )
 
     def test_falls_back_when_first_missing(self, monkeypatch):
         monkeypatch.setattr(
@@ -206,10 +213,37 @@ class TestEnsureBinary:
         result = ensure_binary(bin_dir=tmp_path, auto_install=False)
         assert result is None
 
-    def test_auto_installs_when_missing(self, tmp_path, monkeypatch):
-        exe = tmp_path / EXE_NAME
+    @pytest.mark.parametrize(
+        ("version", "sha256", "error_code"),
+        [
+            (None, None, "crispasr_release_version_invalid"),
+            ("latest", "a" * 64, "crispasr_release_version_invalid"),
+            ("v0.8.0", None, "crispasr_checksum_required"),
+        ],
+    )
+    def test_auto_install_requires_pinned_authentication(
+        self, tmp_path, monkeypatch, version, sha256, error_code,
+    ):
+        monkeypatch.setattr(
+            "crispasr_agent_transcriber.crispasr_manager._fetch_json",
+            lambda _url: pytest.fail("missing install policy must fail before network access"),
+        )
+        with pytest.raises(TranscriberError) as exc_info:
+            ensure_binary(
+                bin_dir=tmp_path,
+                auto_install=True,
+                version=version,
+                sha256=sha256,
+            )
+        assert exc_info.value.code == error_code
 
-        def fake_install(*, bin_dir=None):
+    def test_auto_installs_with_version_and_checksum(self, tmp_path, monkeypatch):
+        exe = tmp_path / EXE_NAME
+        digest = "a" * 64
+        calls = []
+
+        def fake_install(*, bin_dir=None, version=None, sha256=None):
+            calls.append((bin_dir, version, sha256))
             exe.write_bytes(b"fake")
             return exe
 
@@ -217,8 +251,14 @@ class TestEnsureBinary:
             "crispasr_agent_transcriber.crispasr_manager.install",
             fake_install,
         )
-        result = ensure_binary(bin_dir=tmp_path, auto_install=True)
+        result = ensure_binary(
+            bin_dir=tmp_path,
+            auto_install=True,
+            version="v0.8.0",
+            sha256=digest,
+        )
         assert result == exe
+        assert calls == [(tmp_path, "v0.8.0", digest)]
 
 
 class TestCheckForUpdate:
@@ -263,15 +303,20 @@ class TestCheckForUpdate:
 class TestUpdate:
     def test_calls_install(self, monkeypatch):
         called_with = []
+        digest = "a" * 64
 
-        def fake_install(*, bin_dir=None):
-            called_with.append(bin_dir)
+        def fake_install(*, bin_dir=None, version=None, sha256=None):
+            called_with.append((bin_dir, version, sha256))
             return Path("/fake/crispasr.exe")
 
         monkeypatch.setattr(
             "crispasr_agent_transcriber.crispasr_manager.install",
             fake_install,
         )
-        result = update(bin_dir=Path("/custom"))
+        result = update(
+            bin_dir=Path("/custom"),
+            version="v0.8.0",
+            sha256=digest,
+        )
         assert result == Path("/fake/crispasr.exe")
-        assert called_with == [Path("/custom")]
+        assert called_with == [(Path("/custom"), "v0.8.0", digest)]

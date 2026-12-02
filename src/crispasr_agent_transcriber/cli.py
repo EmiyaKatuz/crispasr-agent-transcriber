@@ -118,12 +118,20 @@ def build_parser() -> argparse.ArgumentParser:
     setup_group.add_argument(
         "--install-crispasr",
         action="store_true",
-        help="Download and install the latest CrispASR binary.",
+        help="Download and install a pinned CrispASR binary with SHA-256 verification.",
     )
     setup_group.add_argument(
         "--update-crispasr",
         action="store_true",
-        help="Check for and install a newer CrispASR release.",
+        help="Install a pinned newer CrispASR release with SHA-256 verification.",
+    )
+    setup_group.add_argument(
+        "--crispasr-version",
+        help="Exact release tag required by --install-crispasr or --update-crispasr.",
+    )
+    setup_group.add_argument(
+        "--crispasr-sha256",
+        help="Trusted archive SHA-256 required by --install-crispasr or --update-crispasr.",
     )
     setup_group.add_argument(
         "--crispasr-status",
@@ -205,23 +213,37 @@ def _handle_setup_command(args: argparse.Namespace) -> int:
             update_info = check_for_update(bin_dir=bin_dir)
             if update_info:
                 print(f"Update available: {update_info.version}")
-                print("Run with --update-crispasr to upgrade.")
+                print(
+                    "Run with --update-crispasr --crispasr-version TAG "
+                    "--crispasr-sha256 DIGEST to upgrade."
+                )
             else:
                 print("Up to date.")
         else:
             print("CrispASR not installed.")
-            print("Run with --install-crispasr to download it.")
+            print(
+                "Run with --install-crispasr --crispasr-version TAG "
+                "--crispasr-sha256 DIGEST to download it."
+            )
         return 0
 
     if args.update_crispasr:
         from .crispasr_manager import update as do_update
-        path = do_update(bin_dir=bin_dir)
+        path = do_update(
+            bin_dir=bin_dir,
+            version=args.crispasr_version,
+            sha256=args.crispasr_sha256,
+        )
         print(f"CrispASR updated: {path}")
         return 0
 
     if args.install_crispasr:
         from .crispasr_manager import install as do_install
-        path = do_install(bin_dir=bin_dir)
+        path = do_install(
+            bin_dir=bin_dir,
+            version=args.crispasr_version,
+            sha256=args.crispasr_sha256,
+        )
         print(f"CrispASR installed: {path}")
         return 0
 
@@ -232,7 +254,11 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
 
-    setup_rc = _handle_setup_command(args)
+    try:
+        setup_rc = _handle_setup_command(args)
+    except TranscriberError as exc:
+        print(json.dumps(exc.to_dict(), ensure_ascii=False, indent=2), file=sys.stderr)
+        return 2
     if setup_rc != -1:
         return setup_rc
 

@@ -97,6 +97,7 @@ def _build_server(
 ) -> tuple[ManagedCrispASRServer, str]:
     server = ManagedCrispASRServer.with_auto_install(
         profile=profile,
+        crispasr_bin=crispasr_bin,
         model=model,
         host=host,
         port=port,
