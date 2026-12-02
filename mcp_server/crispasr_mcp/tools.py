@@ -1,7 +1,17 @@
 ﻿from __future__ import annotations
 
+import os
+import shutil
+from dataclasses import dataclass
+from functools import cache
+from pathlib import Path
+
 from crispasr_agent_transcriber.client import CrispASRClient
-from crispasr_agent_transcriber.errors import TranscriberError
+from crispasr_agent_transcriber.errors import (
+    LanguageDetectionError,
+    MediaError,
+    TranscriberError,
+)
 from crispasr_agent_transcriber.language import run_cli_lid
 from crispasr_agent_transcriber.local_paths import resolve_local_path
 from crispasr_agent_transcriber.media import (
@@ -17,6 +27,71 @@ from crispasr_agent_transcriber.models import (
 from crispasr_agent_transcriber.schemas import ResponseFormat
 from crispasr_agent_transcriber.video_understanding import run_video_understanding
 from crispasr_agent_transcriber.workflow import run_transcription
+
+
+@dataclass(frozen=True)
+class _ExecutableConfig:
+    crispasr_bin: str
+    ffmpeg_bin: str
+    search_path: str
+
+
+# Capture operator-owned process configuration before any MCP requests are handled.
+_EXECUTABLES = _ExecutableConfig(
+    crispasr_bin=os.environ.get("CRISPASR_BIN", "crispasr"),
+    ffmpeg_bin=os.environ.get("FFMPEG_BIN", "ffmpeg"),
+    search_path=os.environ.get("PATH", os.defpath),
+)
+
+
+@cache
+def _resolve_configured_executable(configured: str, search_path: str) -> str:
+    """Resolve and pin an operator-configured executable to its canonical path."""
+    if not configured.strip():
+        raise ValueError("The configured executable cannot be empty.")
+    configured_path = Path(configured)
+    if configured_path.name != configured and not configured_path.is_absolute():
+        raise ValueError("The configured executable path must be absolute.")
+    absolute_search_path = os.pathsep.join(
+        entry
+        for entry in search_path.split(os.pathsep)
+        if entry and Path(entry).is_absolute()
+    )
+    if not configured_path.is_absolute() and not absolute_search_path:
+        raise FileNotFoundError(configured)
+    candidate = shutil.which(configured, path=absolute_search_path)
+    if candidate is None:
+        raise FileNotFoundError(configured)
+    executable = Path(candidate).resolve(strict=True)
+    if not executable.is_file() or not os.access(executable, os.X_OK):
+        raise PermissionError(configured)
+    return str(executable)
+
+
+def _resolve_crispasr_bin() -> str:
+    try:
+        return _resolve_configured_executable(
+            _EXECUTABLES.crispasr_bin,
+            _EXECUTABLES.search_path,
+        )
+    except (OSError, ValueError) as exc:
+        raise LanguageDetectionError(
+            "The operator-configured CrispASR binary was not found or is not executable.",
+            configured_executable=_EXECUTABLES.crispasr_bin,
+        ) from exc
+
+
+def _resolve_ffmpeg_bin() -> str:
+    try:
+        return _resolve_configured_executable(
+            _EXECUTABLES.ffmpeg_bin,
+            _EXECUTABLES.search_path,
+        )
+    except (OSError, ValueError) as exc:
+        raise MediaError(
+            "The operator-configured ffmpeg binary was not found or is not executable.",
+            configured_executable=_EXECUTABLES.ffmpeg_bin,
+        ) from exc
 
 
 def _error_payload(exc: Exception) -> dict:
@@ -68,7 +143,6 @@ def crispasr_backends(server_url: str = "http://127.0.0.1:8080") -> dict:
 def crispasr_detect_language(
     file_path: str,
     *,
-    crispasr_bin: str = "crispasr",
     lid_backend: str = "firered",
     lid_model: str,
 ) -> dict:
@@ -81,7 +155,7 @@ def crispasr_detect_language(
         with prepare_media(file_path) as prepared:
             detection = run_cli_lid(
                 prepared.upload_path,
-                crispasr_bin=crispasr_bin,
+                crispasr_bin=_resolve_crispasr_bin(),
                 lid_backend=lid_backend,
                 lid_model=lid_model,
             )
@@ -241,7 +315,6 @@ def understand_video(
     keyframe_interval_seconds: float = 30.0,
     max_keyframes: int = 12,
     max_return_text_chars: int = 4000,
-    ffmpeg_bin: str = "ffmpeg",
 ) -> dict:
     """Transcribe a local video, capture synced keyframes, and persist an agent context."""
     try:
@@ -268,7 +341,7 @@ def understand_video(
             keyframe_interval_seconds=keyframe_interval_seconds,
             max_keyframes=max_keyframes,
             max_return_text_chars=max_return_text_chars,
-            ffmpeg_bin=ffmpeg_bin,
+            ffmpeg_bin=_resolve_ffmpeg_bin(),
         )
         return {
             "ok": True,

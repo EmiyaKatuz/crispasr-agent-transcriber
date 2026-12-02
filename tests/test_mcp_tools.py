@@ -1,5 +1,6 @@
 ﻿from __future__ import annotations
 
+import inspect
 import wave
 
 from crispasr_mcp import tools
@@ -33,6 +34,10 @@ class TestCrispasrBackends:
 
 
 class TestCrispasrDetectLanguage:
+    def test_executable_is_not_a_tool_parameter(self):
+        parameters = inspect.signature(tools.crispasr_detect_language).parameters
+        assert "crispasr_bin" not in parameters
+
     def test_returns_error_for_missing_file(self):
         result = tools.crispasr_detect_language(
             "nonexistent_file.wav",
@@ -44,8 +49,10 @@ class TestCrispasrDetectLanguage:
     def test_runs_lid_and_returns_detection(self, tmp_path, monkeypatch):
         wav = tmp_path / "test.wav"
         _make_wav(wav)
+        commands = []
 
         def fake_run(*args, **kwargs):
+            commands.append(args[0])
             return type("R", (), {
                 "stdout": "zh\n",
                 "stderr": "",
@@ -55,6 +62,7 @@ class TestCrispasrDetectLanguage:
         monkeypatch.setattr(
             "crispasr_agent_transcriber.language.subprocess.run", fake_run
         )
+        monkeypatch.setattr(tools, "_resolve_crispasr_bin", lambda: "/operator/crispasr")
         result = tools.crispasr_detect_language(
             str(wav),
             lid_model="models/firered-lid-q2_k.gguf",
@@ -64,6 +72,7 @@ class TestCrispasrDetectLanguage:
         detection = result["language_detection"]
         assert detection["decision"] == "chinese"
         assert detection["detected_language"] == "zh"
+        assert commands[0][0] == "/operator/crispasr"
 
 
 class TestCrispasrModels:
@@ -128,6 +137,10 @@ class TestTranscribeVideo:
 
 
 class TestUnderstandVideo:
+    def test_executable_is_not_a_tool_parameter(self):
+        parameters = inspect.signature(tools.understand_video).parameters
+        assert "ffmpeg_bin" not in parameters
+
     def test_returns_agent_payload(self, tmp_path, monkeypatch):
         video = tmp_path / "demo.mp4"
         video.write_bytes(b"fake")
@@ -147,6 +160,7 @@ class TestUnderstandVideo:
             return FakeResult()
 
         monkeypatch.setattr(tools, "run_video_understanding", fake_run_video_understanding)
+        monkeypatch.setattr(tools, "_resolve_ffmpeg_bin", lambda: "/operator/ffmpeg")
         result = tools.understand_video(
             str(video),
             profile="english",
@@ -157,6 +171,7 @@ class TestUnderstandVideo:
         assert result["agent_payload"]["type"] == "crispasr_video_understanding"
         assert result["manifest_path"].endswith("demo.video_understanding.json")
         assert calls[0][1]["profile_name"] == "english"
+        assert calls[0][1]["ffmpeg_bin"] == "/operator/ffmpeg"
 
 
 class TestTranscribeFolder:
