@@ -15,20 +15,21 @@ on:
 
 permissions:
   contents: read
-  id-token: write
 
 jobs:
-  publish:
+  build:
     runs-on: ubuntu-latest
-    environment: npm
+    outputs:
+      name: ${{ steps.package.outputs.name }}
+      version: ${{ steps.package.outputs.version }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: "3.11"
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "24"
           registry-url: "https://registry.npmjs.org"
@@ -49,8 +50,15 @@ jobs:
           node npm/scripts/pin-release-trust.js "$VERSION" "$DIGEST"
       - run: npm test
         working-directory: npm
-      - run: npm pack --dry-run
+      - name: Pack the installer
+        id: package
         working-directory: npm
+        run: |
+          mkdir -p "$RUNNER_TEMP/npm-package"
+          node scripts/pin-release-trust.js --verify
+          npm pack --pack-destination "$RUNNER_TEMP/npm-package"
+          echo "name=$(node -p "require('./package.json').name")" >> "$GITHUB_OUTPUT"
+          echo "version=$(node -p "require('./package.json').version")" >> "$GITHUB_OUTPUT"
       - name: Verify the matching GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -68,20 +76,60 @@ jobs:
             { asset=$2; sub(/^\*/, "", asset); if ($1 == digest && asset == name) found=1 }
             END { exit found ? 0 : 1 }
           ' "$DOWNLOAD_DIR/SHA256SUMS"
-      - name: Publish public npm package
-        working-directory: npm
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: npm-package
+          path: ${{ runner.temp }}/npm-package/*.tgz
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    environment: npm
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - &install-publishing-node
+        name: Install verified Node.js for publishing
+        env:
+          NODE_VERSION: v24.23.0
+          NODE_SHA256: 2fc22187ff0f84142061112bb34fa8e1f5161172f0735b8aa98ba45917fa2369
         run: |
-          NAME=$(node -p "require('./package.json').name")
-          VERSION=$(node -p "require('./package.json').version")
+          cd "$RUNNER_TEMP"
+          package="node-${NODE_VERSION}-linux-x64"
+          curl --fail --silent --show-error --location --proto '=https' \
+            --output "$package.tar.xz" "https://nodejs.org/dist/$NODE_VERSION/$package.tar.xz"
+          printf '%s  %s\n' "$NODE_SHA256" "$package.tar.xz" | sha256sum --check --strict
+          tar -xJf "$package.tar.xz"
+          echo "$RUNNER_TEMP/$package/bin" >> "$GITHUB_PATH"
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: npm-package
+          path: package
+      - name: Publish public npm package
+        env:
+          NAME: ${{ needs.build.outputs.name }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
           if npm view "${NAME}@${VERSION}" version >/dev/null 2>&1; then
             echo "${NAME}@${VERSION} is already published and cannot be replaced."
             exit 1
           fi
-          npm publish --access public --provenance
+          npm publish ./package/*.tgz --ignore-scripts --access public --provenance
+
+  verify:
+    needs: [build, publish]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "24"
       - name: Verify public npm package and executable
+        env:
+          NAME: ${{ needs.build.outputs.name }}
+          VERSION: ${{ needs.build.outputs.version }}
         run: |
-          NAME=$(node -p "require('./npm/package.json').name")
-          VERSION=$(node -p "require('./npm/package.json').version")
           READY=
           for ATTEMPT in 1 2 3 4 5 6 7 8 9 10 11 12; do
             BIN=$(npm view "${NAME}@${VERSION}" bin --json 2>/dev/null || true)
@@ -102,10 +150,17 @@ jobs:
           done
           test -n "$READY"
           echo "$INSTALLED_VERSION" | grep -Fx "$VERSION"
+
+  deprecate:
+    needs: [build, verify]
+    if: ${{ inputs.deprecate_version != '' }}
+    runs-on: ubuntu-latest
+    environment: npm
+    steps:
+      - *install-publishing-node
       - name: Deprecate old npm version
-        if: ${{ inputs.deprecate_version != '' }}
-        working-directory: npm
         env:
+          NAME: ${{ needs.build.outputs.name }}
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
           DEPRECATE_VERSION: ${{ inputs.deprecate_version }}
           DEPRECATION_MESSAGE: ${{ inputs.deprecation_message }}
@@ -117,5 +172,5 @@ jobs:
               process.exit(1);
             }
           '
-          NAME=$(node -p "require('./package.json').name")
-          npm deprecate "${NAME}@${DEPRECATE_VERSION}" "$DEPRECATION_MESSAGE"
+          printf '%s\n' '//registry.npmjs.org/:_authToken=${NODE_AUTH_TOKEN}' > "$RUNNER_TEMP/deprecate.npmrc"
+          npm --userconfig "$RUNNER_TEMP/deprecate.npmrc" deprecate "${NAME}@${DEPRECATE_VERSION}" "$DEPRECATION_MESSAGE"
