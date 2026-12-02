@@ -19,14 +19,20 @@ from crispasr_agent_transcriber.server_manager import ManagedCrispASRServer
 def make_archive(path, *, include_binary=True):
     name = f"release/{manager.EXE_NAME}" if include_binary else "release/README.md"
     data = b"synthetic-runtime"
+    support_name = "release/runtime-support.dat"
+    support_data = b"runtime-support"
     if path.suffix == ".zip":
         with zipfile.ZipFile(path, "w") as archive:
             archive.writestr(name, data)
+            archive.writestr(support_name, support_data)
     else:
         with tarfile.open(path, "w:gz") as archive:
             info = tarfile.TarInfo(name)
             info.size = len(data)
             archive.addfile(info, io.BytesIO(data))
+            support = tarfile.TarInfo(support_name)
+            support.size = len(support_data)
+            archive.addfile(support, io.BytesIO(support_data))
 
 
 @pytest.mark.parametrize("extension", [".zip", ".tar.gz"])
@@ -55,6 +61,7 @@ def test_native_archive_is_private_and_old_shared_file_is_preserved(
     release = manager.CrispASRRelease("test", "https://example.invalid/runtime", source.name)
     result = manager._install_from_release(release, tmp_path / "bin")
     assert result.read_bytes() == b"synthetic-runtime"
+    assert (result.parent / "release" / "runtime-support.dat").read_bytes() == b"runtime-support"
     assert old_archive.read_bytes() == b"existing-user-file"
     assert not downloaded[0].parent.exists()
 
@@ -76,7 +83,7 @@ def test_native_staging_is_cleaned_on_failure(tmp_path, monkeypatch, failure):
 
     monkeypatch.setattr(manager.urllib.request, "urlretrieve", download)
     if failure == "extract":
-        monkeypatch.setattr(manager.shutil, "unpack_archive", fail_extract)
+        monkeypatch.setattr(manager, "_extract_archive_safely", fail_extract)
     release = manager.CrispASRRelease("test", "https://example.invalid/runtime", "runtime.zip")
     expected = TranscriberError if failure == "missing_binary" else OSError
     with pytest.raises(expected):
@@ -134,3 +141,103 @@ def test_native_install_entrypoints_share_private_staging(tmp_path, monkeypatch,
     assert result.read_bytes() == b"synthetic-runtime"
     assert downloads[0].parent.name.startswith("crispasr-download-")
     assert not downloads[0].parent.exists()
+
+
+def _install_fixture(tmp_path, monkeypatch, archive):
+    def download(_url, destination):
+        shutil.copyfile(archive, destination)
+
+    monkeypatch.setattr(manager.urllib.request, "urlretrieve", download)
+    release = manager.CrispASRRelease(
+        "test",
+        "https://example.invalid/runtime",
+        archive.name,
+    )
+    return manager._install_from_release(release, tmp_path / "bin")
+
+
+@pytest.mark.parametrize(
+    "entry_name",
+    [
+        "../escape",
+        "/absolute",
+        "C:/drive-escape",
+        "..\\backslash-escape",
+        "release/CON",
+    ],
+)
+def test_native_tar_rejects_unsafe_paths_before_install(tmp_path, monkeypatch, entry_name):
+    archive_path = tmp_path / "runtime.tar.gz"
+    data = b"escape"
+    with tarfile.open(archive_path, "w:gz") as archive:
+        info = tarfile.TarInfo(entry_name)
+        info.size = len(data)
+        archive.addfile(info, io.BytesIO(data))
+
+    destination = tmp_path / "bin"
+    destination.mkdir()
+    marker = destination / "existing"
+    marker.write_bytes(b"preserved")
+    with pytest.raises(TranscriberError) as error:
+        _install_fixture(tmp_path, monkeypatch, archive_path)
+    assert error.value.code == "crispasr_unsafe_archive"
+    assert marker.read_bytes() == b"preserved"
+    assert not (tmp_path / "escape").exists()
+
+
+@pytest.mark.parametrize("member_type", [tarfile.SYMTYPE, tarfile.LNKTYPE, tarfile.FIFOTYPE])
+def test_native_tar_rejects_links_and_special_entries(tmp_path, monkeypatch, member_type):
+    archive_path = tmp_path / "runtime.tar.gz"
+    with tarfile.open(archive_path, "w:gz") as archive:
+        info = tarfile.TarInfo("release/unsafe")
+        info.type = member_type
+        if member_type in (tarfile.SYMTYPE, tarfile.LNKTYPE):
+            info.linkname = "../outside"
+        archive.addfile(info)
+
+    with pytest.raises(TranscriberError) as error:
+        _install_fixture(tmp_path, monkeypatch, archive_path)
+    assert error.value.code == "crispasr_unsafe_archive"
+    assert not (tmp_path / "bin").exists()
+
+
+def test_native_zip_rejects_symlink_entries(tmp_path, monkeypatch):
+    archive_path = tmp_path / "runtime.zip"
+    with zipfile.ZipFile(archive_path, "w") as archive:
+        info = zipfile.ZipInfo("release/unsafe")
+        info.external_attr = ((0o120777) << 16) | 0x20
+        archive.writestr(info, "../outside")
+
+    with pytest.raises(TranscriberError) as error:
+        _install_fixture(tmp_path, monkeypatch, archive_path)
+    assert error.value.code == "crispasr_unsafe_archive"
+    assert not (tmp_path / "bin").exists()
+
+
+def test_native_archive_rejects_duplicates_before_install(tmp_path, monkeypatch):
+    archive_path = tmp_path / "runtime.tar.gz"
+    with tarfile.open(archive_path, "w:gz") as archive:
+        for data in (b"first", b"second"):
+            info = tarfile.TarInfo(f"release/{manager.EXE_NAME}")
+            info.size = len(data)
+            archive.addfile(info, io.BytesIO(data))
+
+    with pytest.raises(TranscriberError) as error:
+        _install_fixture(tmp_path, monkeypatch, archive_path)
+    assert error.value.code == "crispasr_unsafe_archive"
+    assert not (tmp_path / "bin").exists()
+
+
+def test_native_archive_rejects_oversized_members(tmp_path, monkeypatch):
+    archive_path = tmp_path / "runtime.tar.gz"
+    data = b"oversized"
+    with tarfile.open(archive_path, "w:gz") as archive:
+        info = tarfile.TarInfo(f"release/{manager.EXE_NAME}")
+        info.size = len(data)
+        archive.addfile(info, io.BytesIO(data))
+    monkeypatch.setattr(manager, "_MAX_ARCHIVE_MEMBER_SIZE", len(data) - 1)
+
+    with pytest.raises(TranscriberError) as error:
+        _install_fixture(tmp_path, monkeypatch, archive_path)
+    assert error.value.code == "crispasr_unsafe_archive"
+    assert not (tmp_path / "bin").exists()
