@@ -23,6 +23,11 @@ jobs:
     environment: npm
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
       - uses: actions/setup-node@v4
         with:
           node-version: "24"
@@ -31,6 +36,17 @@ jobs:
           cache-dependency-path: npm/package-lock.json
       - run: npm ci
         working-directory: npm
+      - name: Pin plugin digest from the release tag
+        run: |
+          VERSION=$(node -p "require('./npm/package.json').version")
+          TAG_COMMIT=$(git rev-list -n 1 "v${VERSION}")
+          test -n "$TAG_COMMIT"
+          test "$TAG_COMMIT" = "$GITHUB_SHA"
+          OUTPUT_DIR="$RUNNER_TEMP/crispasr-plugin-release"
+          python scripts/build_plugin_bundle.py --output-dir "$OUTPUT_DIR"
+          ARCHIVE="$OUTPUT_DIR/crispasr-agent-transcriber-plugin-${VERSION}.zip"
+          DIGEST=$(sha256sum "$ARCHIVE" | awk '{print $1}')
+          node npm/scripts/pin-release-trust.js "$VERSION" "$DIGEST"
       - run: npm test
         working-directory: npm
       - run: npm pack --dry-run
@@ -40,20 +56,28 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           VERSION=$(node -p "require('./npm/package.json').version")
-          gh release view "v${VERSION}" --json assets \
-            --jq '.assets[].name' | grep -Fx "crispasr-agent-transcriber-plugin-${VERSION}.zip"
-          gh release view "v${VERSION}" --json assets \
-            --jq '.assets[].name' | grep -Fx "SHA256SUMS"
+          ARCHIVE="crispasr-agent-transcriber-plugin-${VERSION}.zip"
+          DOWNLOAD_DIR="$RUNNER_TEMP/crispasr-release-download"
+          mkdir -p "$DOWNLOAD_DIR"
+          gh release download "v${VERSION}" --pattern "$ARCHIVE" \
+            --pattern "SHA256SUMS" --dir "$DOWNLOAD_DIR"
+          PINNED=$(node --input-type=module -e \
+            "import { RELEASE_TRUST } from './npm/src/release-trust.js'; process.stdout.write(RELEASE_TRUST.pluginSha256)")
+          echo "${PINNED}  ${DOWNLOAD_DIR}/${ARCHIVE}" | sha256sum --check --strict
+          awk -v digest="$PINNED" -v name="$ARCHIVE" '
+            { asset=$2; sub(/^\*/, "", asset); if ($1 == digest && asset == name) found=1 }
+            END { exit found ? 0 : 1 }
+          ' "$DOWNLOAD_DIR/SHA256SUMS"
       - name: Publish public npm package
         working-directory: npm
         run: |
           NAME=$(node -p "require('./package.json').name")
           VERSION=$(node -p "require('./package.json').version")
           if npm view "${NAME}@${VERSION}" version >/dev/null 2>&1; then
-            echo "${NAME}@${VERSION} is already published."
-          else
-            npm publish --access public --provenance
+            echo "${NAME}@${VERSION} is already published and cannot be replaced."
+            exit 1
           fi
+          npm publish --access public --provenance
       - name: Verify public npm package and executable
         run: |
           NAME=$(node -p "require('./npm/package.json').name")

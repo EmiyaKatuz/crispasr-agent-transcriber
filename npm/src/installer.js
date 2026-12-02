@@ -21,6 +21,7 @@ import {
   removeMarketplaceEntry,
 } from "./marketplace.js";
 import { extractZipSafely, fetchReleaseBundle, normalizePluginPermissions } from "./release.js";
+import { RELEASE_TRUST } from "./release-trust.js";
 import { crispasrExecutableName, findCommand, runCommand } from "./system.js";
 
 const MARKER_FILE = ".crispasr-installer.json";
@@ -408,6 +409,7 @@ export async function installPlugin(options = {}) {
       version,
       releaseBase,
       destinationDir: temporaryDir,
+      releaseTrust: options.releaseTrust || RELEASE_TRUST,
       fetchImpl: options.fetchImpl,
     });
     const extractDir = path.join(temporaryDir, "extracted");

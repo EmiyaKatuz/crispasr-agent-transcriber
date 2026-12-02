@@ -21,7 +21,7 @@ Commands:
 Options:
   --target-dir PATH       Plugin directory; use with --no-marketplace if custom
   --marketplace-path PATH Personal Codex marketplace.json path
-  --release VERSION       Install a matching GitHub Release version
+  --release VERSION       Install the release matching this npm package version
   --json                  Print stable JSON to stdout
   --dry-run               Show install/update actions without changing files
   --model-id ID           With models, download this model id; repeat for many
