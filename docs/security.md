@@ -41,8 +41,10 @@
   and checked on copied code before dependency setup or plugin registration.
   The installation root keeps existing read/traverse restrictions while removing
   group/other write access; data directories retain their existing permissions.
-- Native runtime downloads use a separate private temporary directory for each install,
-  update, or managed auto-install, with cleanup on both success and failure.
+- Native runtime installs and updates require an exact release tag and independently
+  supplied SHA-256, reject untrusted redirect origins, and verify bytes before extraction.
+- Managed server startup uses the configured or already-installed runtime and never
+  downloads native code implicitly.
 - Installer subprocesses use argument lists with `shell=false`.
 - Updates replace managed code only and preserve `models/`, `bin/`, and `outputs/`.
 - Normal uninstall preserves local data; destructive removal requires `--purge-data`.

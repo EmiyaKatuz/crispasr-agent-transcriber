@@ -5,7 +5,9 @@ Install and build CrispASR from its upstream repository:
 https://github.com/CrispStrobe/CrispASR
 
 This project expects a local `crispasr` executable. It does not bundle CrispASR or model files.
-Use `--install-crispasr` to download the latest binary automatically (auto-detects GPU).
+To use the downloader, pass `--install-crispasr` with an exact `--crispasr-version`
+and that platform archive's `--crispasr-sha256` obtained from an independent trusted
+source. Managed server startup uses only configured or already-installed binaries.
 
 ## Recommended models
 

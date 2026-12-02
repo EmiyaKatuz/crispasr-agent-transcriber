@@ -174,19 +174,23 @@ a single-model override.
 
 ## CrispASR binary management
 
-The tool auto-detects, installs, and updates the CrispASR binary from
-[GitHub releases](https://github.com/CrispStrobe/CrispASR/releases).
+The tool detects local CrispASR binaries. Explicit installs and updates download an
+exact release tag from [GitHub releases](https://github.com/CrispStrobe/CrispASR/releases)
+only after the operator supplies that archive's SHA-256 from an independent trusted source.
 
 | Flag | Effect |
 |---|---|
-| `--install-crispasr` | Download latest platform binary to `bin/` |
-| `--update-crispasr` | Upgrade to newest release |
+| `--install-crispasr` | Download the pinned platform binary to `bin/` |
+| `--update-crispasr` | Install the pinned newer release |
+| `--crispasr-version TAG` | Exact release tag required for install or update |
+| `--crispasr-sha256 DIGEST` | Trusted archive digest required for install or update |
 | `--crispasr-status` | Show installed version + update availability |
 | `--crispasr-bin-dir PATH` | Custom directory (default `./bin`) |
 | `--crispasr-bin PATH` | Exact path to `crispasr.exe` |
 
-When `--manage-server` is set and no binary is found, it auto-installs before
-starting the server.
+When `--manage-server` is set, the configured `--crispasr-bin`, a binary under
+`--crispasr-bin-dir`, or a binary on `PATH` is used. Managed startup never downloads
+native code; a missing executable fails with installation guidance.
 
 ### GPU detection
 
@@ -294,6 +298,8 @@ is deleted when transcription finishes.
 --crispasr-bin PATH
 --install-crispasr
 --update-crispasr
+--crispasr-version TAG
+--crispasr-sha256 DIGEST
 --crispasr-status
 --list-models
 --download-models
@@ -339,8 +345,8 @@ Exposed tools:
   `crispasr_download_models` tool download only allowlisted Hugging Face files.
 - **Temporary files are cleaned up.** Converted WAV files and LID probe
   windows are deleted when transcription finishes.
-- **Binary downloads are explicit.** CrispASR binary installs only from the
-  official `CrispStrobe/CrispASR` GitHub releases.
+- **Binary downloads are authenticated.** CrispASR installs require an exact
+  release tag and independent SHA-256, and managed startup never downloads code.
 - **Verified plugin releases.** The npm installer requires the plugin ZIP to
   match the SHA-256 value published in the same GitHub Release.
 - **Narrow installer writes.** The installer manages only its plugin directory

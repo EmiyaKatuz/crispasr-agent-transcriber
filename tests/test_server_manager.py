@@ -34,3 +34,29 @@ def test_managed_server_builds_one_backend_command(monkeypatch) -> None:
     assert calls[0].count("--server") == 1
     assert "qwen3-1.7b" in calls[0]
     server.stop()
+
+
+def test_managed_server_honors_explicit_binary_without_discovery(monkeypatch) -> None:
+    monkeypatch.setattr(
+        "crispasr_agent_transcriber.server_manager.find_binary",
+        lambda **_kwargs: (_ for _ in ()).throw(AssertionError("unexpected discovery")),
+    )
+    server = ManagedCrispASRServer.with_auto_install(
+        CHINESE_PROFILE,
+        crispasr_bin="/trusted/bin/crispasr",
+        model="models/qwen3-asr-1.7b-q4_k.gguf",
+    )
+    assert server.crispasr_bin == "/trusted/bin/crispasr"
+
+
+def test_managed_server_preserves_default_local_discovery(monkeypatch) -> None:
+    monkeypatch.setattr(
+        "crispasr_agent_transcriber.server_manager.find_binary",
+        lambda **_kwargs: "/local/bin/crispasr",
+    )
+    server = ManagedCrispASRServer.with_auto_install(
+        CHINESE_PROFILE,
+        crispasr_bin="crispasr",
+        model="models/qwen3-asr-1.7b-q4_k.gguf",
+    )
+    assert server.crispasr_bin == "/local/bin/crispasr"

@@ -69,8 +69,8 @@ def test_download_models_flag(monkeypatch, tmp_path, capsys) -> None:
 def test_install_crispasr_flag(monkeypatch, capsys) -> None:
     calls = []
 
-    def fake_install(*, bin_dir=None):
-        calls.append(bin_dir)
+    def fake_install(*, bin_dir=None, version=None, sha256=None):
+        calls.append((bin_dir, version, sha256))
         from pathlib import Path
         return Path("/fake/crispasr.exe")
 
@@ -78,10 +78,20 @@ def test_install_crispasr_flag(monkeypatch, capsys) -> None:
         "crispasr_agent_transcriber.crispasr_manager.install",
         fake_install,
     )
-    code = main(["--install-crispasr"])
+    code = main(
+        [
+            "--install-crispasr",
+            "--crispasr-version",
+            "v0.8.0",
+            "--crispasr-sha256",
+            "a" * 64,
+        ]
+    )
     captured = capsys.readouterr()
     assert code == 0
     assert "CrispASR installed" in captured.out
+    assert len(calls) == 1
+    assert calls[0][1:] == ("v0.8.0", "a" * 64)
 
 
 def test_crispasr_status_not_installed(monkeypatch, capsys) -> None:
@@ -118,7 +128,10 @@ def test_crispasr_status_installed(monkeypatch, capsys, tmp_path) -> None:
 
 
 def test_update_crispasr_flag(monkeypatch, capsys) -> None:
-    def fake_update(*, bin_dir=None):
+    calls = []
+
+    def fake_update(*, bin_dir=None, version=None, sha256=None):
+        calls.append((bin_dir, version, sha256))
         from pathlib import Path
         return Path("/fake/new-crispasr.exe")
 
@@ -126,7 +139,17 @@ def test_update_crispasr_flag(monkeypatch, capsys) -> None:
         "crispasr_agent_transcriber.crispasr_manager.update",
         fake_update,
     )
-    code = main(["--update-crispasr"])
+    code = main(
+        [
+            "--update-crispasr",
+            "--crispasr-version",
+            "v0.8.0",
+            "--crispasr-sha256",
+            "a" * 64,
+        ]
+    )
     captured = capsys.readouterr()
     assert code == 0
     assert "CrispASR updated" in captured.out
+    assert len(calls) == 1
+    assert calls[0][1:] == ("v0.8.0", "a" * 64)

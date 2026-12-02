@@ -9,7 +9,7 @@ import httpx
 
 from .client import server_trusts_environment, validate_server_url
 from .crispasr_manager import BIN_DIR as DEFAULT_BIN_DIR
-from .crispasr_manager import ensure_binary, find_binary
+from .crispasr_manager import EXE_NAME, find_binary
 from .errors import ServerError
 from .local_paths import resolve_local_path
 from .managed_transport import ManagedTransport
@@ -43,17 +43,21 @@ class ManagedCrispASRServer:
         port: int = 8080,
         keep_server: bool = False,
         bin_dir: str | None = None,
+        crispasr_bin: str | None = None,
         **kwargs,
     ) -> ManagedCrispASRServer:
-        bin_path = find_binary(bin_dir=Path(bin_dir) if bin_dir else DEFAULT_BIN_DIR)
-        if bin_path is None:
-            bin_path = ensure_binary(
-                bin_dir=Path(bin_dir) if bin_dir else DEFAULT_BIN_DIR,
-                auto_install=True,
-            )
+        default_names = {None, "crispasr", EXE_NAME}
+        bin_path = None
+        if crispasr_bin in default_names:
+            bin_path = find_binary(bin_dir=Path(bin_dir) if bin_dir else DEFAULT_BIN_DIR)
+        selected_bin = (
+            crispasr_bin
+            if crispasr_bin not in default_names
+            else str(bin_path) if bin_path else crispasr_bin or EXE_NAME
+        )
         return cls(
             profile=profile,
-            crispasr_bin=str(bin_path) if bin_path else "crispasr",
+            crispasr_bin=selected_bin,
             model=model,
             host=host,
             port=port,
