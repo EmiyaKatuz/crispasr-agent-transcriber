@@ -1,6 +1,6 @@
 {
   "name": "@emiyakatuz/crispasr-agent-transcriber",
-  "version": "0.4.3",
+  "version": "0.4.4",
   "description": "Installer and updater for the local-only CrispASR Codex plugin and MCP server.",
   "type": "module",
   "bin": {
@@ -33,6 +33,6 @@
     "provenance": true
   },
   "dependencies": {
-    "adm-zip": "^0.5.16"
+    "adm-zip": "0.6.1"
   }
 }
